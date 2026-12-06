@@ -1,0 +1,89 @@
+import '@servicenow/sdk/global'
+import { CrossScopePrivilege } from '@servicenow/sdk/core'
+
+/**
+ * Cross-scope privileges (sys_scope_privilege) for the platform tables that
+ * PluginUpdaterAjax (src/server/script-includes/plugin-updater-ajax.js) reads
+ * from this scope.
+ *
+ * All eight tables are already readable from this scope (read_access=true), so
+ * these records are declarative: they make the dependency explicit and ship it
+ * with the application instead of letting the platform auto-create a privilege
+ * record on the first denial.
+ *
+ * Read only — the app never writes to a platform table. Per the SDK docs, one
+ * record per operation per target, and CRUD operations require
+ * targetType 'sys_db_object'.
+ */
+
+export const readSysStoreApp = CrossScopePrivilege({
+    $id: Now.ID['xscope_read_sys_store_app'],
+    status: 'allowed',
+    operation: 'read',
+    targetName: 'sys_store_app',
+    targetScope: 'global',
+    targetType: 'sys_db_object',
+})
+
+export const readSysAppVersion = CrossScopePrivilege({
+    $id: Now.ID['xscope_read_sys_app_version'],
+    status: 'allowed',
+    operation: 'read',
+    targetName: 'sys_app_version',
+    targetScope: 'global',
+    targetType: 'sys_db_object',
+})
+
+export const readSysProgressWorker = CrossScopePrivilege({
+    $id: Now.ID['xscope_read_sys_progress_worker'],
+    status: 'allowed',
+    operation: 'read',
+    targetName: 'sys_progress_worker',
+    targetScope: 'global',
+    targetType: 'sys_db_object',
+})
+
+export const readSysExecutionTracker = CrossScopePrivilege({
+    $id: Now.ID['xscope_read_sys_execution_tracker'],
+    status: 'allowed',
+    operation: 'read',
+    targetName: 'sys_execution_tracker',
+    targetScope: 'global',
+    targetType: 'sys_db_object',
+})
+
+export const readSysUpgradeHistory = CrossScopePrivilege({
+    $id: Now.ID['xscope_read_sys_upgrade_history'],
+    status: 'allowed',
+    operation: 'read',
+    targetName: 'sys_upgrade_history',
+    targetScope: 'global',
+    targetType: 'sys_db_object',
+})
+
+export const readSysSuiteConfig = CrossScopePrivilege({
+    $id: Now.ID['xscope_read_sys_suite_config'],
+    status: 'allowed',
+    operation: 'read',
+    targetName: 'sys_suite_config',
+    targetScope: 'global',
+    targetType: 'sys_db_object',
+})
+
+export const readSysSuiteConfigAppVersionM2m = CrossScopePrivilege({
+    $id: Now.ID['xscope_read_sys_suite_config_app_version_m2m'],
+    status: 'allowed',
+    operation: 'read',
+    targetName: 'sys_suite_config_app_version_m2m',
+    targetScope: 'global',
+    targetType: 'sys_db_object',
+})
+
+export const readSysClusterState = CrossScopePrivilege({
+    $id: Now.ID['xscope_read_sys_cluster_state'],
+    status: 'allowed',
+    operation: 'read',
+    targetName: 'sys_cluster_state',
+    targetScope: 'global',
+    targetType: 'sys_db_object',
+})

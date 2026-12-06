@@ -1,0 +1,6 @@
+{
+  "scope": "x_snc_now_plugin_u",
+  "scopeId": "40e482b0c38d9b505ebcb16bb0013146",
+  "name": "Now Plugin Updater",
+  "tsconfigPath": "./src/server/tsconfig.json"
+}

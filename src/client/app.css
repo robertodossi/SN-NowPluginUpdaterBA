@@ -1,0 +1,513 @@
+/*
+ * Horizon Design System styling for the Now Plugin Updater console.
+ * Every colour comes from a --now-* design token wrapped in rgb()/rgba() with a
+ * fallback chain, so light and dark themes both work with no extra code.
+ */
+:root {
+    /* Surfaces & borders */
+    --npu-color-surface: rgb(var(--now-container--color, 255, 255, 255));
+    --npu-color-surface-card: rgb(var(--now-container-card--background-color, 255, 255, 255));
+    --npu-color-surface-alt: rgb(var(--now-color_background--secondary, 245, 246, 247));
+    --npu-color-surface-head: rgb(var(--now-color_background--tertiary, 226, 229, 231));
+    --npu-color-border: rgb(var(--now-container--border-color, 207, 213, 215));
+    --npu-color-border-card: rgb(var(--now-container-card--border-color, 207, 213, 215));
+
+    /* Text */
+    --npu-color-text: rgb(var(--now-color_text--primary, 16, 23, 26));
+    --npu-color-text-muted: rgb(var(--now-color_text--secondary, 75, 85, 89));
+
+    /* Actions & focus */
+    --npu-color-focus: rgb(var(--now-color_focus-ring, var(--now-color--secondary-1, 0, 128, 163)));
+    --npu-color-hover: rgb(var(--now-menu-list--primary--background-color--hover, 235, 237, 239));
+
+    /* Spacing */
+    --npu-space-xs: var(--now-static-space--xs, 0.25rem);
+    --npu-space-sm: var(--now-static-space--sm, 0.5rem);
+    --npu-space-md: var(--now-static-space--md, 0.75rem);
+    --npu-space-lg: var(--now-static-space--lg, 1rem);
+    --npu-space-xl: var(--now-static-space--xl, 1.5rem);
+
+    /* Radius & typography */
+    --npu-radius-container: var(--now-container--border-radius, 8px);
+    --npu-radius-card: var(--now-container-card--border-radius, 8px);
+    --npu-font-body: var(--now-font-family, Lato, Arial, sans-serif);
+    --npu-line-height: var(--now-static-line-height, 1.25);
+}
+
+body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--npu-font-body);
+    line-height: var(--npu-line-height);
+    color: var(--npu-color-text);
+    background-color: rgb(var(--now-color_background--primary, 255, 255, 255));
+}
+
+.npu-page {
+    display: flex;
+    flex-direction: column;
+    gap: var(--npu-space-lg);
+    max-width: 85rem;
+    margin: 0 auto;
+    padding: var(--npu-space-xl) var(--npu-space-lg);
+}
+
+.npu-stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--npu-space-lg);
+}
+
+.npu-stack--tight {
+    gap: var(--npu-space-sm);
+}
+
+.npu-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--npu-space-sm);
+}
+
+.npu-row--between {
+    justify-content: space-between;
+}
+
+.npu-muted {
+    color: var(--npu-color-text-muted);
+    font-size: 0.875rem;
+    margin: 0;
+}
+
+.npu-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+/* ---------- Tabs ---------- */
+.npu-tabs {
+    display: flex;
+    border-bottom: 1px solid var(--npu-color-border);
+    overflow-x: auto;
+    overflow-y: hidden;
+}
+
+.npu-tab {
+    padding: var(--npu-space-md) var(--npu-space-lg);
+    color: rgb(var(--now-tabs--color, 16, 23, 26));
+    cursor: pointer;
+    border: none;
+    border-bottom: 0.125rem solid transparent;
+    background-color: rgba(var(--now-tabs--background-color, 255, 255, 255), var(--now-tabs--background-color-alpha, 0));
+    border-radius: 0;
+    margin-bottom: -1px;
+    font-family: var(--npu-font-body);
+    font-size: 1rem;
+    white-space: nowrap;
+}
+
+.npu-tab:hover {
+    border-bottom-color: var(--npu-color-focus);
+}
+
+.npu-tab[aria-selected='true'] {
+    border-bottom-color: var(--npu-color-focus);
+    font-weight: 600;
+}
+
+.npu-tab:focus-visible {
+    outline: 2px solid var(--npu-color-focus);
+    outline-offset: -2px;
+}
+
+/* ---------- Cards / panels ---------- */
+.npu-panel {
+    background-color: var(--npu-color-surface-card);
+    border: 1px solid var(--npu-color-border-card);
+    border-radius: var(--npu-radius-card);
+    box-shadow: var(--now-static-drop-shadow--sm);
+    padding: var(--npu-space-lg);
+}
+
+.npu-banner {
+    background-color: var(--npu-color-surface-alt);
+    border: 1px solid var(--npu-color-border);
+    border-radius: var(--npu-radius-container);
+    padding: var(--npu-space-lg);
+}
+
+.npu-banner__grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+    gap: var(--npu-space-lg);
+    margin: 0;
+}
+
+.npu-banner__term {
+    display: block;
+    font-size: var(--now-static-font-size--sm, 0.75rem);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--npu-color-text-muted);
+    font-weight: 600;
+}
+
+.npu-banner__def {
+    display: block;
+    margin: var(--npu-space-xs) 0 0;
+    color: var(--npu-color-text);
+    word-break: break-word;
+}
+
+.npu-kpis {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+    gap: var(--npu-space-lg);
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.npu-kpi {
+    display: flex;
+    flex-direction: column;
+    gap: var(--npu-space-xs);
+    align-items: flex-start;
+    width: 100%;
+    text-align: start;
+}
+
+.npu-kpi__value {
+    font-size: var(--now-static-font-size--xl, 1.5rem);
+    font-weight: 600;
+    color: var(--npu-color-text);
+}
+
+.npu-kpi__label {
+    font-weight: 600;
+    color: var(--npu-color-text);
+}
+
+.npu-kpi__hint {
+    font-size: var(--now-static-font-size--sm, 0.75rem);
+    color: var(--npu-color-text-muted);
+}
+
+/* ---------- Tables ---------- */
+.npu-table-wrap {
+    overflow-x: auto;
+    border: 1px solid var(--npu-color-border);
+    border-radius: var(--npu-radius-container);
+}
+
+.npu-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9375rem;
+}
+
+.npu-table th,
+.npu-table td {
+    padding: var(--npu-space-md) var(--npu-space-lg);
+    border-bottom: 1px solid var(--npu-color-border);
+    text-align: left;
+    vertical-align: middle;
+}
+
+.npu-table thead {
+    background-color: var(--npu-color-surface-head);
+}
+
+.npu-table thead th {
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.npu-table tbody tr {
+    background-color: rgb(var(--now-color_background--primary, 255, 255, 255));
+}
+
+.npu-table tbody tr:hover {
+    background-color: var(--npu-color-hover);
+}
+
+.npu-table tbody tr.npu-table__detail,
+.npu-table tbody tr.npu-table__detail:hover {
+    background-color: var(--npu-color-surface-alt);
+}
+
+.npu-table__detail td {
+    padding-top: var(--npu-space-sm);
+    padding-bottom: var(--npu-space-md);
+}
+
+.npu-sort {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--npu-space-xs);
+    background: none;
+    border: none;
+    padding: 0;
+    margin: 0;
+    font: inherit;
+    font-weight: 600;
+    color: var(--npu-color-text);
+    cursor: pointer;
+}
+
+.npu-sort:hover {
+    text-decoration: underline;
+}
+
+.npu-sort:focus-visible {
+    outline: 2px solid var(--npu-color-focus);
+    outline-offset: 2px;
+}
+
+.npu-sort__icon {
+    width: 1rem;
+    height: 1rem;
+    fill: currentColor;
+    flex: none;
+}
+
+.npu-version {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.npu-version__arrow {
+    width: 1rem;
+    height: 1rem;
+    fill: currentColor;
+    vertical-align: text-bottom;
+    margin: 0 var(--npu-space-xs);
+}
+
+.npu-deplist {
+    margin: 0;
+    padding-left: var(--npu-space-lg);
+    display: flex;
+    flex-direction: column;
+    gap: var(--npu-space-xs);
+}
+
+/* ---------- Inline controls built from base HTML ---------- */
+.npu-checkbox {
+    inline-size: 1rem;
+    block-size: 1rem;
+    accent-color: var(--npu-color-focus);
+    cursor: pointer;
+    margin: 0;
+}
+
+.npu-checkbox:focus-visible {
+    outline: 2px solid var(--npu-color-focus);
+    outline-offset: 2px;
+}
+
+.npu-checkbox:disabled {
+    cursor: not-allowed;
+    opacity: 0.4;
+}
+
+.npu-expander {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--npu-space-xs);
+    background: none;
+    border: none;
+    padding: 0;
+    margin: 0;
+    font: inherit;
+    color: rgb(var(--now-text-link--primary--color, 0, 113, 143));
+    cursor: pointer;
+    text-align: start;
+}
+
+.npu-expander:hover {
+    text-decoration: underline;
+}
+
+.npu-expander:focus-visible {
+    outline: 2px solid var(--npu-color-focus);
+    outline-offset: 2px;
+}
+
+.npu-expander__icon {
+    width: 1rem;
+    height: 1rem;
+    fill: currentColor;
+    flex: none;
+    transition: transform 150ms ease;
+}
+
+.npu-expander[aria-expanded='true'] .npu-expander__icon {
+    transform: rotate(90deg);
+}
+
+/* ---------- Counters that double as filters ---------- */
+.npu-counters {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+    gap: var(--npu-space-sm);
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.npu-counter {
+    display: flex;
+    flex-direction: column;
+    gap: var(--npu-space-xs);
+    width: 100%;
+    padding: var(--npu-space-md);
+    background-color: var(--npu-color-surface);
+    border: 1px solid var(--npu-color-border);
+    border-radius: var(--npu-radius-container);
+    cursor: pointer;
+    font-family: var(--npu-font-body);
+    color: var(--npu-color-text);
+    text-align: start;
+}
+
+.npu-counter:hover {
+    background-color: var(--npu-color-hover);
+}
+
+.npu-counter:focus-visible {
+    outline: 2px solid var(--npu-color-focus);
+    outline-offset: 2px;
+}
+
+.npu-counter[aria-pressed='true'] {
+    border-color: var(--npu-color-focus);
+    box-shadow: inset 0 0 0 1px var(--npu-color-focus);
+    font-weight: 600;
+}
+
+.npu-counter__value {
+    font-size: var(--now-static-font-size--lg, 1.25rem);
+    font-weight: 600;
+}
+
+.npu-counter__label {
+    font-size: var(--now-static-font-size--sm, 0.75rem);
+    color: var(--npu-color-text-muted);
+}
+
+/* ---------- Stepper ---------- */
+.npu-steps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--npu-space-lg);
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.npu-step {
+    display: flex;
+    align-items: center;
+    gap: var(--npu-space-sm);
+    color: var(--npu-color-text-muted);
+}
+
+.npu-step__dot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 2rem;
+    block-size: 2rem;
+    border-radius: 50%;
+    border: 1px solid rgb(var(--now-stepper_step--none--border-color, 115, 127, 132));
+    background-color: rgb(var(--now-stepper_step--none--background-color, 255, 255, 255));
+    font-weight: 600;
+    flex: none;
+}
+
+.npu-step--active {
+    color: var(--npu-color-text);
+    font-weight: 600;
+}
+
+.npu-step--active .npu-step__dot {
+    border-color: rgb(var(--now-stepper_step--partial--border-color, 53, 147, 37));
+    background-color: rgb(var(--now-stepper_step--partial--background-color, 255, 255, 255));
+}
+
+.npu-step--done .npu-step__dot {
+    border-color: rgb(var(--now-stepper_step--done--border-color, 48, 103, 0));
+    background-color: rgb(var(--now-stepper_step--done--background-color, 62, 134, 0));
+    color: rgb(var(--now-indicator_label--primary_positive--color, 255, 255, 255));
+}
+
+.npu-step__icon {
+    width: 1rem;
+    height: 1rem;
+    fill: currentColor;
+}
+
+/* ---------- Empty state ---------- */
+.npu-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--npu-space-sm);
+    padding: var(--npu-space-xl);
+    text-align: center;
+    background-color: var(--npu-color-surface-alt);
+    border: 1px dashed var(--npu-color-border);
+    border-radius: var(--npu-radius-container);
+    color: var(--npu-color-text-muted);
+}
+
+/* ---------- Progress ---------- */
+.npu-progress-cell {
+    min-inline-size: 10rem;
+}
+
+.npu-pagination {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--npu-space-sm);
+    justify-content: space-between;
+}
+
+.npu-pagination__pages {
+    display: flex;
+    align-items: center;
+    gap: var(--npu-space-xs);
+}
+
+/* ---------- Guide ---------- */
+.npu-guide h3 {
+    margin: var(--npu-space-lg) 0 var(--npu-space-xs);
+    font-size: var(--now-static-font-size--md, 1rem);
+    color: var(--npu-color-text);
+}
+
+.npu-guide p,
+.npu-guide li {
+    color: var(--npu-color-text);
+    margin: var(--npu-space-xs) 0;
+}
+
+.npu-guide ul,
+.npu-guide ol {
+    padding-left: var(--npu-space-xl);
+}
+
+@media (max-width: 48rem) {
+    .npu-page {
+        padding: var(--npu-space-lg) var(--npu-space-sm);
+    }
+}

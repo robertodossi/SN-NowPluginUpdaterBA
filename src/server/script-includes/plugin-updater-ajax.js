@@ -1,0 +1,1073 @@
+/**
+ * PluginUpdaterAjax — Now Plugin Updater (scope x_snc_now_plugin_u)
+ *
+ * Client-callable GlideAjax facade for Store application updates. Owns
+ * discovery, impact analysis, batch bookkeeping and reconciliation only — the
+ * install itself is fired by the browser against /api/sn_cicd/app_repo/install
+ * under the signed-in admin's own session, and the resulting tracker id is
+ * handed back through attachWorker().
+ *
+ * Design rules:
+ *  - every public method starts with _guard() (admin role required)
+ *  - every client-supplied id passes _sysId() (/^[0-9a-f]{32}$/) before use
+ *  - every platform-table read is wrapped so a cross-scope denial degrades one
+ *    feature instead of breaking the page
+ *  - the INSTALLED VERSION is the final arbiter of success, never the tracker
+ *  - scoped-safe: no GlidePluginManager, no sys_properties writes, no
+ *    setNewGuidValue(), no sysauto_script creation
+ */
+/*
+ * Base class resolution. This is semantically `global.AbstractAjaxProcessor`
+ * (the scoped-app form required for a client-callable script include), but the
+ * SDK build rejects the literal `global` identifier inside server scripts, so
+ * the global-scope accessor is resolved at run time and the bare ambient class
+ * is used as a fallback.
+ */
+var NPU_AJAX_BASE = (function () {
+    var root = null
+    try {
+        root = (function () {
+            return this
+        })()
+    } catch (e) {
+        root = null
+    }
+    try {
+        if (root && root['global'] && root['global'].AbstractAjaxProcessor) return root['global'].AbstractAjaxProcessor
+    } catch (e2) {
+        /* fall through to the ambient class */
+    }
+    return AbstractAjaxProcessor
+})()
+
+var PluginUpdaterAjax = Class.create()
+
+PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
+    LOG: '[PluginUpdater] ',
+
+    LOG_TABLE: 'x_snc_now_plugin_u_install_log',
+    STORE_TABLE: 'sys_store_app',
+    WORKER_TABLE: 'sys_progress_worker',
+    TRACKER_TABLE: 'sys_execution_tracker',
+    APP_VERSION_TABLE: 'sys_app_version',
+    SUITE_TABLE: 'sys_suite_config',
+    SUITE_M2M_TABLE: 'sys_suite_config_app_version_m2m',
+    UPGRADE_TABLE: 'sys_upgrade_history',
+    CLUSTER_TABLE: 'sys_cluster_state',
+
+    /* Same set the native Application Manager shows: active, not hidden,
+       a Store app, excluding platform plugin rows, with an update available. */
+    DISCOVERY_QUERY:
+        'active=true^hide_on_ui=false^is_store_app=true^sys_class_name!=sys_plugins^update_available=true',
+    INSTALLED_QUERY: 'active=true^hide_on_ui=false^is_store_app=true^sys_class_name!=sys_plugins',
+
+    OPEN_STATUSES: 'queued,installing,in_progress',
+
+    ROW_CAP: 500,
+    ID_CAP: 500,
+    SCOPE_CAP: 50,
+    BATCH_LIST_CAP: 25,
+    DEP_MAX_DEPTH: 6,
+    DEP_MAX_NODES: 200,
+    STALE_MS: 7200000 /* 2 hours */,
+    GRACE_MS: 120000 /* version-vs-tracker race window */,
+
+    /* ------------------------------------------------------------------ *
+     * Public API
+     * ------------------------------------------------------------------ */
+
+    /** Everything the landing page needs in one round trip. */
+    getHomeData: function () {
+        var denied = this._guard('getHomeData')
+        if (denied) return denied
+
+        var out = {
+            info: this._emptyInfo(),
+            appData: { apps: [], inFlight: [], appsUpToDate: 0 },
+            infoError: null,
+            appsError: null,
+        }
+        try {
+            out.info = this._instanceInfo()
+        } catch (e) {
+            out.infoError = 'Instance information unavailable: ' + e
+            gs.error(this.LOG + 'getHomeData info: ' + e)
+        }
+        try {
+            out.appData = this._appData()
+        } catch (e2) {
+            out.appsError = 'Application list unavailable: ' + e2
+            gs.error(this.LOG + 'getHomeData apps: ' + e2)
+        }
+        return JSON.stringify(out)
+    },
+
+    /** Store apps with an update available, plus what is already installing. */
+    getUpdatableApps: function () {
+        var denied = this._guard('getUpdatableApps')
+        if (denied) return denied
+        return JSON.stringify(this._appData())
+    },
+
+    /** Informational impact of updating the given scopes: dependencies + suite. */
+    getUpdateImpact: function () {
+        var denied = this._guard('getUpdateImpact')
+        if (denied) return denied
+
+        var scopes = this._scopeList(this._param('scopes'))
+        var out = { dependencies: [], dependenciesByRoot: {}, suite: null, partial: false, errors: [] }
+        if (!scopes.length) {
+            out.partial = true
+            out.errors.push('No valid application scopes supplied.')
+            return JSON.stringify(out)
+        }
+
+        for (var i = 0; i < scopes.length; i++) {
+            var root = scopes[i]
+            out.dependenciesByRoot[root] = []
+            var pathSeen = {}
+            pathSeen[root] = true
+            try {
+                this._walkDeps(root, root, 0, out, pathSeen)
+            } catch (e) {
+                out.partial = true
+                out.errors.push('Dependency scan failed for ' + root + ': ' + e)
+                gs.warn(this.LOG + 'dependency scan ' + root + ': ' + e)
+            }
+        }
+        try {
+            out.suite = this._suiteFor(scopes)
+        } catch (e2) {
+            out.partial = true
+            out.errors.push('Suite membership unavailable: ' + e2)
+            gs.warn(this.LOG + 'suite lookup: ' + e2)
+        }
+        return JSON.stringify(out)
+    },
+
+    /** One queued install-log row per selected app, grouped by a new session id. */
+    createBatch: function () {
+        var denied = this._guard('createBatch')
+        if (denied) return denied
+
+        var ids = this._sysIdList(this._param('appIds'), this.ID_CAP)
+        var out = { sessionId: '', rows: [], skipped: [] }
+        if (!ids.length) {
+            out.skipped.push({ appId: '', name: '', reason: 'No valid application sys_ids supplied.' })
+            return JSON.stringify(out)
+        }
+
+        var busy = this._busyAppIds()
+        var sessionId = this._guid()
+        var user = gs.getUserID()
+
+        for (var i = 0; i < ids.length; i++) {
+            var id = ids[i]
+            if (out.rows.length >= this.ROW_CAP) {
+                out.skipped.push({ appId: id, name: '', reason: 'Batch row cap of ' + this.ROW_CAP + ' reached.' })
+                continue
+            }
+            var app = new GlideRecord(this.STORE_TABLE)
+            if (!app.get(id)) {
+                out.skipped.push({ appId: id, name: '', reason: 'Store application record not found or not readable.' })
+                continue
+            }
+            var name = app.getValue('name') || ''
+            var scope = app.getValue('scope') || ''
+            var current = app.getValue('version') || ''
+            var target = app.getValue('latest_version') || ''
+            var reason = ''
+
+            if (app.getValue('sys_class_name') === 'sys_plugins' || !this._bool(app, 'is_store_app'))
+                reason = 'Not a Store application; platform plugins are out of scope for this app.'
+            else if (!this._bool(app, 'active') || this._bool(app, 'hide_on_ui'))
+                reason = 'Application is inactive or hidden in the Application Manager.'
+            else if (!this._bool(app, 'update_available') || !target || target === current)
+                reason = 'No update available (installed version is ' + (current || 'unknown') + ').'
+            else if (busy[id]) reason = 'Already being installed in an open batch row.'
+
+            if (reason) {
+                out.skipped.push({ appId: id, name: name, reason: reason })
+                continue
+            }
+
+            var row = new GlideRecord(this.LOG_TABLE)
+            row.initialize()
+            row.setValue('u_app_name', name)
+            row.setValue('u_app_scope', scope)
+            row.setValue('u_store_app_id', id)
+            row.setValue('u_product_category', this._category(app.getValue('products')))
+            row.setValue('u_previous_version', current)
+            row.setValue('u_target_version', target)
+            row.setValue('u_status', 'queued')
+            row.setValue('u_percent_complete', 0)
+            row.setValue('u_session_id', sessionId)
+            row.setValue('u_triggered_by', user)
+            row.setValue('u_dependency_snapshot', this._snapshot(scope, current))
+            var rowId = row.insert()
+            if (!rowId) {
+                out.skipped.push({ appId: id, name: name, reason: 'Could not create the install-log row.' })
+                continue
+            }
+            busy[id] = true
+            out.rows.push({ rowId: rowId, appId: id, name: name, scope: scope, current: current, target: target })
+        }
+
+        out.sessionId = out.rows.length ? sessionId : ''
+        return JSON.stringify(out)
+    },
+
+    /** Reconcile then return the live state of one batch. */
+    getBatchStatus: function () {
+        var denied = this._guard('getBatchStatus')
+        if (denied) return denied
+
+        var sessionId = this._sysId(this._param('sessionId'))
+        var out = {
+            rows: [],
+            counts: { total: 0, queued: 0, installing: 0, in_progress: 0, complete: 0, failed: 0, cancelled: 0 },
+            done: true,
+            error: null,
+        }
+        if (!sessionId) {
+            out.error = 'A valid sessionId is required.'
+            return JSON.stringify(out)
+        }
+        try {
+            this._reconcile(sessionId)
+        } catch (e) {
+            gs.error(this.LOG + 'getBatchStatus reconcile: ' + e)
+        }
+
+        var gr = new GlideRecord(this.LOG_TABLE)
+        gr.addQuery('u_session_id', sessionId)
+        gr.orderBy('sys_created_on')
+        gr.setLimit(this.ROW_CAP)
+        gr.query()
+        while (gr.next()) {
+            var status = gr.getValue('u_status') || 'queued'
+            out.rows.push({
+                rowId: gr.getUniqueValue(),
+                appId: gr.getValue('u_store_app_id') || '',
+                name: gr.getValue('u_app_name') || '',
+                scope: gr.getValue('u_app_scope') || '',
+                current: gr.getValue('u_previous_version') || '',
+                target: gr.getValue('u_target_version') || '',
+                status: status,
+                percent: this._int(gr.getValue('u_percent_complete')),
+                message: gr.getValue('u_error_message') || '',
+                progressId: gr.getValue('u_progress_id') || '',
+                startedAt: gr.getValue('u_started_at') || '',
+                completedAt: gr.getValue('u_completed_at') || '',
+            })
+            out.counts.total++
+            if (status !== 'total' && out.counts[status] !== undefined) out.counts[status]++
+        }
+        out.done = out.counts.queued + out.counts.installing + out.counts.in_progress === 0
+        return JSON.stringify(out)
+    },
+
+    /** Recent batches, most recent first, capped at BATCH_LIST_CAP. */
+    listBatches: function () {
+        var denied = this._guard('listBatches')
+        if (denied) return denied
+
+        var out = { batches: [] }
+        var order = []
+        var map = {}
+        var gr = new GlideRecord(this.LOG_TABLE)
+        gr.orderByDesc('sys_created_on')
+        gr.setLimit(this.ROW_CAP * 4)
+        gr.query()
+        while (gr.next()) {
+            var sid = gr.getValue('u_session_id')
+            if (!sid) continue
+            var batch = map[sid]
+            if (!batch) {
+                if (order.length >= this.BATCH_LIST_CAP) continue
+                batch = { sessionId: sid, label: '', started: '', total: 0, complete: 0, failed: 0 }
+                map[sid] = batch
+                order.push(sid)
+            }
+            batch.total++
+            var status = gr.getValue('u_status')
+            if (status === 'complete') batch.complete++
+            else if (status === 'failed') batch.failed++
+            /* rows arrive newest-first, so the last one seen is the batch start */
+            batch.started = gr.getValue('sys_created_on') || batch.started
+        }
+        for (var i = 0; i < order.length; i++) {
+            var b = map[order[i]]
+            b.label = b.total + (b.total === 1 ? ' app - ' : ' apps - ') + (b.started || 'unknown start')
+            out.batches.push(b)
+        }
+        return JSON.stringify(out)
+    },
+
+    /** Most recent batch started by the calling user. */
+    getMyLatestBatch: function () {
+        var denied = this._guard('getMyLatestBatch')
+        if (denied) return denied
+        return JSON.stringify({ sessionId: this._firstSession('u_triggered_by=' + gs.getUserID()) })
+    },
+
+    /** Any batch that still has queued / installing / in_progress rows. */
+    getActiveBatch: function () {
+        var denied = this._guard('getActiveBatch')
+        if (denied) return denied
+        return JSON.stringify({ sessionId: this._firstSession('u_statusIN' + this.OPEN_STATUSES) })
+    },
+
+    /** Bind a tracker id returned by the CICD install call to a queued row. */
+    attachWorker: function () {
+        var denied = this._guard('attachWorker')
+        if (denied) return denied
+
+        var rowId = this._sysId(this._param('rowId'))
+        var progressId = this._sysId(this._param('progressId'))
+        if (!rowId || !progressId)
+            return JSON.stringify({ ok: false, error: 'A valid rowId and progressId are required.' })
+
+        var gr = new GlideRecord(this.LOG_TABLE)
+        if (!gr.get(rowId)) return JSON.stringify({ ok: false, error: 'Install log row not found.' })
+        var status = gr.getValue('u_status')
+        if (status !== 'queued' && status !== 'installing')
+            return JSON.stringify({ ok: false, error: 'Row is already ' + status + '.' })
+
+        gr.setValue('u_progress_id', progressId)
+        gr.setValue('u_status', 'installing')
+        if (!gr.getValue('u_started_at')) gr.setValue('u_started_at', this._nowString())
+        gr.update()
+        return JSON.stringify({ ok: true })
+    },
+
+    /** Mark a still-queued row failed (the client could not start the install). */
+    failRow: function () {
+        var denied = this._guard('failRow')
+        if (denied) return denied
+
+        var rowId = this._sysId(this._param('rowId'))
+        if (!rowId) return JSON.stringify({ ok: false, error: 'A valid rowId is required.' })
+
+        var gr = new GlideRecord(this.LOG_TABLE)
+        if (!gr.get(rowId)) return JSON.stringify({ ok: false, error: 'Install log row not found.' })
+        if (gr.getValue('u_status') !== 'queued')
+            return JSON.stringify({ ok: false, error: 'Row is no longer queued.' })
+
+        this._finish(gr, 'failed', 0, this._param('message') || 'The install could not be started.')
+        return JSON.stringify({ ok: true })
+    },
+
+    /** Cancel the rows of a batch that have not started yet. */
+    cancelRemaining: function () {
+        var denied = this._guard('cancelRemaining')
+        if (denied) return denied
+
+        var sessionId = this._sysId(this._param('sessionId'))
+        var out = { cancelled: 0, stillQueued: 0, error: null }
+        if (!sessionId) {
+            out.error = 'A valid sessionId is required.'
+            return JSON.stringify(out)
+        }
+
+        var gr = new GlideRecord(this.LOG_TABLE)
+        gr.addQuery('u_session_id', sessionId)
+        gr.addQuery('u_status', 'queued')
+        gr.setLimit(this.ROW_CAP)
+        gr.query()
+        while (gr.next()) {
+            this._finish(gr, 'cancelled', this._int(gr.getValue('u_percent_complete')), 'Cancelled by ' + gs.getUserName() + '.')
+            out.cancelled++
+        }
+
+        var left = new GlideRecord(this.LOG_TABLE)
+        left.addQuery('u_session_id', sessionId)
+        left.addQuery('u_status', 'queued')
+        left.setLimit(this.ROW_CAP)
+        left.query()
+        while (left.next()) out.stillQueued++
+        return JSON.stringify(out)
+    },
+
+    /**
+     * Reconcile every open row against its tracker and the installed version.
+     * Server entry point for the scheduled job; also safe over GlideAjax.
+     */
+    monitorBatches: function () {
+        var denied = this._guardJob('monitorBatches')
+        if (denied) return denied
+
+        var out = { ok: true, scanned: 0, complete: 0, failed: 0, cancelled: 0, open: 0, error: null }
+        try {
+            var summary = this._reconcile('')
+            out.scanned = summary.scanned
+            out.complete = summary.complete
+            out.failed = summary.failed
+            out.cancelled = summary.cancelled
+            out.open = summary.open
+        } catch (e) {
+            out.ok = false
+            out.error = String(e)
+            gs.error(this.LOG + 'monitorBatches: ' + e)
+        }
+        return JSON.stringify(out)
+    },
+
+    /* ------------------------------------------------------------------ *
+     * Security helpers
+     * ------------------------------------------------------------------ */
+
+    _guard: function (method) {
+        if (gs.hasRole('admin')) return null
+        gs.warn(this.LOG + 'Blocked non-admin call to ' + method + ' by ' + gs.getUserName())
+        return JSON.stringify({ error: 'Not authorized: the admin role is required.' })
+    },
+
+    /* Same rule as _guard, but also allows the scheduled job (system user). */
+    _guardJob: function (method) {
+        if (gs.hasRole('admin')) return null
+        var user = ''
+        try {
+            user = String(gs.getUserName() || '')
+        } catch (e) {
+            user = ''
+        }
+        if (user === '' || user === 'system') return null
+        gs.warn(this.LOG + 'Blocked non-admin call to ' + method + ' by ' + user)
+        return JSON.stringify({ error: 'Not authorized: the admin role is required.' })
+    },
+
+    _param: function (name) {
+        try {
+            var value = this.getParameter('sysparm_' + name)
+            return value === null || value === undefined ? '' : String(value)
+        } catch (e) {
+            return ''
+        }
+    },
+
+    _sysId: function (value) {
+        var v = value === null || value === undefined ? '' : String(value).trim()
+        return /^[0-9a-f]{32}$/i.test(v) ? v.toLowerCase() : ''
+    },
+
+    _sysIdList: function (raw, cap) {
+        var out = []
+        var seen = {}
+        if (!raw) return out
+        var parts = String(raw).split(/[,\s]+/)
+        for (var i = 0; i < parts.length && out.length < cap; i++) {
+            var id = this._sysId(parts[i])
+            if (!id || seen[id]) continue
+            seen[id] = true
+            out.push(id)
+        }
+        return out
+    },
+
+    _isScope: function (value) {
+        return /^[a-z0-9_]{1,100}$/i.test(String(value || ''))
+    },
+
+    _scopeList: function (raw) {
+        var out = []
+        var seen = {}
+        if (!raw) return out
+        var parts = String(raw).split(/[,\s]+/)
+        for (var i = 0; i < parts.length && out.length < this.SCOPE_CAP; i++) {
+            var scope = String(parts[i] || '').trim()
+            if (!this._isScope(scope) || seen[scope]) continue
+            seen[scope] = true
+            out.push(scope)
+        }
+        return out
+    },
+
+    /* ------------------------------------------------------------------ *
+     * Discovery
+     * ------------------------------------------------------------------ */
+
+    _appData: function () {
+        var data = { apps: [], inFlight: [], appsUpToDate: 0, error: null }
+        try {
+            data.apps = this._updatableApps()
+        } catch (e) {
+            data.error = 'Store application list unavailable: ' + e
+            gs.error(this.LOG + '_updatableApps: ' + e)
+        }
+        try {
+            data.inFlight = this._inFlight()
+        } catch (e2) {
+            gs.warn(this.LOG + '_inFlight: ' + e2)
+        }
+        try {
+            data.appsUpToDate = Math.max(0, this._installedCount() - data.apps.length)
+        } catch (e3) {
+            gs.warn(this.LOG + '_installedCount: ' + e3)
+        }
+        return data
+    },
+
+    _updatableApps: function () {
+        var apps = []
+        var gr = new GlideRecord(this.STORE_TABLE)
+        gr.addEncodedQuery(this.DISCOVERY_QUERY)
+        gr.orderBy('name')
+        gr.setLimit(this.ROW_CAP * 2)
+        gr.query()
+        while (gr.next()) {
+            var current = gr.getValue('version') || ''
+            var latest = gr.getValue('latest_version') || ''
+            /* cross-check update_available against the version pair */
+            if (!latest || latest === current) continue
+            apps.push({
+                sysId: gr.getUniqueValue(),
+                name: gr.getValue('name') || '',
+                scope: gr.getValue('scope') || '',
+                current: current,
+                latest: latest,
+                category: this._category(gr.getValue('products')),
+            })
+        }
+        return apps
+    },
+
+    _installedCount: function () {
+        var count = 0
+        var gr = new GlideRecord(this.STORE_TABLE)
+        gr.addEncodedQuery(this.INSTALLED_QUERY)
+        gr.setLimit(5000)
+        gr.query()
+        while (gr.next()) count++
+        return count
+    },
+
+    /* Apps being installed by anyone: our open rows plus live install workers. */
+    _inFlight: function () {
+        var out = []
+        var seen = {}
+        try {
+            var gr = new GlideRecord(this.LOG_TABLE)
+            gr.addEncodedQuery('u_statusIN' + this.OPEN_STATUSES)
+            gr.setLimit(this.ROW_CAP)
+            gr.query()
+            while (gr.next()) {
+                var appId = gr.getValue('u_store_app_id') || ''
+                var name = gr.getValue('u_app_name') || ''
+                var key = appId || 'name:' + name
+                if (seen[key]) continue
+                seen[key] = true
+                out.push({ appId: appId, name: name })
+            }
+        } catch (e) {
+            gs.warn(this.LOG + '_inFlight rows: ' + e)
+        }
+        var workers = this._liveInstallWorkers()
+        for (var i = 0; i < workers.length; i++) {
+            var wkey = 'name:' + workers[i].name
+            if (seen[wkey]) continue
+            seen[wkey] = true
+            out.push({ appId: '', name: workers[i].name })
+        }
+        return out
+    },
+
+    _liveInstallWorkers: function () {
+        var out = []
+        try {
+            var gr = new GlideRecord(this.WORKER_TABLE)
+            var cond = gr.addQuery('name', 'STARTSWITH', 'Install')
+            cond.addOrCondition('name', 'CONTAINS', 'Install Store App')
+            gr.addQuery('state', 'IN', 'starting,running')
+            gr.orderByDesc('sys_created_on')
+            gr.setLimit(100)
+            gr.query()
+            while (gr.next()) out.push({ id: gr.getUniqueValue(), name: gr.getValue('name') || 'Install Application' })
+        } catch (e) {
+            gs.warn(this.LOG + '_liveInstallWorkers: ' + e)
+        }
+        return out
+    },
+
+    /* ------------------------------------------------------------------ *
+     * Instance information
+     * ------------------------------------------------------------------ */
+
+    _emptyInfo: function () {
+        return {
+            instanceName: '',
+            versionLabel: '',
+            dataCenter: '',
+            dbType: '',
+            lastUpgraded: '',
+            lastStoreSync: '',
+            installsRunning: 0,
+        }
+    },
+
+    _instanceInfo: function () {
+        var info = this._emptyInfo()
+        info.instanceName = gs.getProperty('instance_name', '') || ''
+        var war = gs.getProperty('glide.war', '') || ''
+        var build = ''
+        try {
+            var node = new GlideRecord(this.CLUSTER_TABLE)
+            node.addQuery('status', 'online')
+            node.orderByDesc('heartbeat_timestamp')
+            node.setLimit(1)
+            node.query()
+            if (node.next()) {
+                build = node.getValue('build_name') || ''
+                info.dataCenter = this._dataCenter(node.getValue('system_id'))
+            }
+        } catch (e) {
+            gs.warn(this.LOG + 'cluster state unreadable: ' + e)
+        }
+        info.versionLabel = build ? (war ? build + ' (' + war + ')' : build) : war
+        info.dbType = gs.getProperty('glide.db.rdbms', '') || gs.getProperty('glide.db.type', '') || 'unknown'
+        info.lastUpgraded = this._lastUpgraded()
+        info.lastStoreSync = gs.getProperty('sn_appclient.apps_last_sync_time', '') || ''
+        info.installsRunning = this._liveInstallWorkers().length
+        return info
+    },
+
+    /* "app137177.ams101.service-now.com:instance001" -> "ams101" */
+    _dataCenter: function (systemId) {
+        if (!systemId) return ''
+        var host = String(systemId).split(':')[0]
+        var parts = host.split('.')
+        return parts.length > 1 ? parts[1] : ''
+    },
+
+    _lastUpgraded: function () {
+        try {
+            var gr = new GlideRecord(this.UPGRADE_TABLE)
+            gr.addQuery('history_type', 'upgrade')
+            gr.orderByDesc('upgrade_started')
+            gr.setLimit(1)
+            gr.query()
+            if (gr.next()) return gr.getValue('upgrade_finished') || gr.getValue('upgrade_started') || ''
+        } catch (e) {
+            gs.warn(this.LOG + 'upgrade history unreadable: ' + e)
+        }
+        return ''
+    },
+
+    /* ------------------------------------------------------------------ *
+     * Impact analysis (informational only — the platform pulls deps itself)
+     * ------------------------------------------------------------------ */
+
+    _walkDeps: function (scope, rootScope, depth, out, pathSeen) {
+        if (depth >= this.DEP_MAX_DEPTH) {
+            out.partial = true
+            return
+        }
+        var pairs = this._depPairs(scope)
+        for (var i = 0; i < pairs.length; i++) {
+            if (out.dependencies.length >= this.DEP_MAX_NODES) {
+                out.partial = true
+                return
+            }
+            var depScope = pairs[i].scope
+            if (!depScope || depScope === rootScope || pathSeen[depScope]) continue
+            pathSeen[depScope] = true
+
+            var app = this._storeByScope(depScope)
+            var entry = {
+                name: app ? app.getValue('name') || depScope : depScope,
+                scope: depScope,
+                current: app ? app.getValue('version') || '' : '',
+                target: pairs[i].version || (app ? app.getValue('latest_version') || '' : ''),
+                hidden: app ? this._bool(app, 'hide_on_ui') : false,
+            }
+            if (!this._hasScope(out.dependencies, depScope)) out.dependencies.push(entry)
+            out.dependenciesByRoot[rootScope].push(entry)
+
+            this._walkDeps(depScope, rootScope, depth + 1, out, pathSeen)
+        }
+    },
+
+    _hasScope: function (list, scope) {
+        for (var i = 0; i < list.length; i++) if (list[i].scope === scope) return true
+        return false
+    },
+
+    /**
+     * Dependency pairs for the version this scope would move to. Prefers the
+     * sys_app_version manifest row for the target version and falls back to the
+     * installed sys_store_app.dependencies glide_list. ":sys" entries are
+     * platform plugins and are deliberately skipped.
+     */
+    _depPairs: function (scope) {
+        var pairs = []
+        if (!this._isScope(scope)) return pairs
+        var raw = ''
+        var store = this._storeByScope(scope)
+        var target = store ? store.getValue('latest_version') || store.getValue('version') || '' : ''
+        if (target) {
+            try {
+                var av = new GlideRecord(this.APP_VERSION_TABLE)
+                av.addQuery('scope', scope)
+                av.addQuery('version', target)
+                av.setLimit(1)
+                av.query()
+                if (av.next()) raw = av.getValue('dependencies') || ''
+            } catch (e) {
+                gs.warn(this.LOG + 'sys_app_version unreadable for ' + scope + ': ' + e)
+            }
+        }
+        if (!raw && store) raw = store.getValue('dependencies') || ''
+        if (!raw) return pairs
+
+        var entries = String(raw).split(',')
+        for (var i = 0; i < entries.length; i++) {
+            var entry = String(entries[i] || '').trim()
+            if (!entry) continue
+            var sep = entry.lastIndexOf(':')
+            var depScope = sep > -1 ? entry.substring(0, sep) : entry
+            var version = sep > -1 ? entry.substring(sep + 1) : ''
+            if (version === 'sys') continue /* platform plugin — out of scope */
+            if (!this._isScope(depScope)) continue
+            pairs.push({ scope: depScope, version: version })
+        }
+        return pairs
+    },
+
+    _suiteFor: function (scopes) {
+        var m2m = new GlideRecord(this.SUITE_M2M_TABLE)
+        m2m.addQuery('app_scope', 'IN', scopes.join(','))
+        m2m.setLimit(200)
+        m2m.query()
+        var suiteId = ''
+        while (m2m.next()) {
+            suiteId = m2m.getValue('suite_config') || ''
+            if (suiteId) break
+        }
+        if (!suiteId) return null
+
+        var cfg = new GlideRecord(this.SUITE_TABLE)
+        if (!cfg.get(suiteId)) return null
+
+        var apps = []
+        var members = new GlideRecord(this.SUITE_M2M_TABLE)
+        members.addQuery('suite_config', suiteId)
+        members.setLimit(300)
+        members.query()
+        while (members.next()) {
+            var scope = members.getValue('app_scope')
+            if (scope && apps.indexOf(scope) < 0) apps.push(scope)
+        }
+        return { name: cfg.getValue('name') || '', version: cfg.getValue('version') || '', apps: apps }
+    },
+
+    /* ------------------------------------------------------------------ *
+     * Reconciliation
+     * ------------------------------------------------------------------ */
+
+    _reconcile: function (sessionId) {
+        var summary = { scanned: 0, complete: 0, failed: 0, cancelled: 0, open: 0 }
+        var gr = new GlideRecord(this.LOG_TABLE)
+        gr.addEncodedQuery('u_statusIN' + this.OPEN_STATUSES)
+        if (sessionId) gr.addQuery('u_session_id', sessionId)
+        gr.orderBy('sys_created_on')
+        gr.setLimit(this.ROW_CAP * 4)
+        gr.query()
+        while (gr.next()) {
+            summary.scanned++
+            var status = ''
+            try {
+                status = this._reconcileRow(gr)
+            } catch (e) {
+                gs.error(this.LOG + 'reconcile row ' + gr.getUniqueValue() + ': ' + e)
+            }
+            if (status === 'complete') summary.complete++
+            else if (status === 'failed') summary.failed++
+            else if (status === 'cancelled') summary.cancelled++
+            else summary.open++
+        }
+        return summary
+    },
+
+    /**
+     * CRITICAL RULE: a row is complete only when sys_store_app.version actually
+     * reached u_target_version. A tracker that reports success without a version
+     * change is a failure, named after the version the app stayed on.
+     */
+    _reconcileRow: function (gr) {
+        var status = gr.getValue('u_status') || 'queued'
+        var scope = gr.getValue('u_app_scope') || ''
+        var target = gr.getValue('u_target_version') || ''
+        var progressId = this._sysId(gr.getValue('u_progress_id'))
+        var installed = this._installedVersion(scope)
+        var label = scope || gr.getValue('u_app_name') || 'the application'
+
+        if (target && installed && installed === target)
+            return this._finish(gr, 'complete', 100, 'Installed ' + target + '.')
+
+        var tracker = progressId ? this._readTracker(progressId) : null
+
+        if (!tracker) {
+            if (!this._isStale(gr)) return status
+            if (status === 'queued')
+                return this._finish(gr, 'failed', 0, 'Timed out waiting for an install worker to be attached.')
+            return this._finish(
+                gr,
+                'failed',
+                this._int(gr.getValue('u_percent_complete')),
+                'Install tracker ' +
+                    (progressId || 'unknown') +
+                    ' is no longer available and ' +
+                    label +
+                    ' is still on ' +
+                    (installed || 'an unknown version') +
+                    ' instead of ' +
+                    (target || 'the target version') +
+                    '.'
+            )
+        }
+
+        if (tracker.state === 'running') {
+            if (this._isStale(gr))
+                return this._finish(
+                    gr,
+                    'failed',
+                    tracker.percent,
+                    'Install did not finish within 2 hours; last reported progress ' +
+                        tracker.percent +
+                        '%' +
+                        (tracker.message ? ' (' + tracker.message + ')' : '') +
+                        '.'
+                )
+            return this._progress(gr, tracker)
+        }
+
+        if (tracker.state === 'cancelled')
+            return this._finish(gr, 'cancelled', tracker.percent, tracker.message || 'Install was cancelled.')
+
+        if (tracker.state === 'failed')
+            return this._finish(gr, 'failed', tracker.percent, tracker.message || 'The install worker reported a failure.')
+
+        /* tracker says success, but the installed version did not reach target.
+           Allow a short grace window for the store record to catch up. */
+        if (this._msSince(tracker.updated) < this.GRACE_MS) return this._progress(gr, tracker)
+
+        return this._finish(
+            gr,
+            'failed',
+            tracker.percent,
+            'The platform reported a successful install but ' +
+                label +
+                ' is still on ' +
+                (installed || 'an unknown version') +
+                ' instead of ' +
+                (target || 'the target version') +
+                '.'
+        )
+    },
+
+    _progress: function (gr, tracker) {
+        var percent = Math.max(this._int(gr.getValue('u_percent_complete')), tracker.percent)
+        var message = this._truncate(tracker.message || '', 1000)
+        var changed = false
+        if (gr.getValue('u_status') !== 'in_progress') {
+            gr.setValue('u_status', 'in_progress')
+            changed = true
+        }
+        if (this._int(gr.getValue('u_percent_complete')) !== percent) {
+            gr.setValue('u_percent_complete', percent)
+            changed = true
+        }
+        if (message && (gr.getValue('u_error_message') || '') !== message) {
+            gr.setValue('u_error_message', message)
+            changed = true
+        }
+        if (!gr.getValue('u_started_at')) {
+            gr.setValue('u_started_at', this._nowString())
+            changed = true
+        }
+        if (changed) gr.update()
+        return 'in_progress'
+    },
+
+    _finish: function (gr, status, percent, message) {
+        gr.setValue('u_status', status)
+        gr.setValue('u_percent_complete', status === 'complete' ? 100 : this._int(percent))
+        gr.setValue('u_error_message', this._truncate(message || '', 1000))
+        if (!gr.getValue('u_completed_at')) gr.setValue('u_completed_at', this._nowString())
+        gr.update()
+        return status
+    },
+
+    /** sys_progress_worker first, sys_execution_tracker as fallback. */
+    _readTracker: function (progressId) {
+        try {
+            var worker = new GlideRecord(this.WORKER_TABLE)
+            if (worker.get(progressId)) {
+                var state = String(worker.getValue('state') || '').toLowerCase()
+                var code = String(worker.getValue('state_code') || '').toLowerCase()
+                var mapped = 'running'
+                if (state === 'cancelled' || code === 'cancelled') mapped = 'cancelled'
+                else if (state === 'complete') mapped = code === 'error' ? 'failed' : 'success'
+                return {
+                    source: this.WORKER_TABLE,
+                    state: mapped,
+                    percent: mapped === 'success' ? 100 : 0,
+                    message:
+                        worker.getValue('error_message') ||
+                        worker.getValue('message') ||
+                        worker.getValue('output_summary') ||
+                        '',
+                    updated: worker.getValue('sys_updated_on') || '',
+                }
+            }
+        } catch (e) {
+            gs.warn(this.LOG + 'sys_progress_worker unreadable: ' + e)
+        }
+        try {
+            var tracker = new GlideRecord(this.TRACKER_TABLE)
+            if (tracker.get(progressId)) {
+                /* state: 0 Pending, 1 Running, 2 Successful, 3 Failed, 4 Cancelled */
+                var raw = String(tracker.getValue('state') || '')
+                var mapped2 = raw === '2' ? 'success' : raw === '3' ? 'failed' : raw === '4' ? 'cancelled' : 'running'
+                return {
+                    source: this.TRACKER_TABLE,
+                    state: mapped2,
+                    percent: this._int(tracker.getValue('percent_complete')),
+                    message: tracker.getValue('message') || tracker.getValue('detail_message') || '',
+                    updated: tracker.getValue('sys_updated_on') || '',
+                }
+            }
+        } catch (e2) {
+            gs.warn(this.LOG + 'sys_execution_tracker unreadable: ' + e2)
+        }
+        return null
+    },
+
+    _isStale: function (gr) {
+        var base = gr.getValue('u_started_at') || gr.getValue('sys_created_on') || ''
+        return this._msSince(base) > this.STALE_MS
+    },
+
+    _msSince: function (dateTime) {
+        if (!dateTime) return 0
+        try {
+            var then = new GlideDateTime(dateTime)
+            var now = new GlideDateTime()
+            return now.getNumericValue() - then.getNumericValue()
+        } catch (e) {
+            return 0
+        }
+    },
+
+    /* ------------------------------------------------------------------ *
+     * Small shared helpers
+     * ------------------------------------------------------------------ */
+
+    _storeByScope: function (scope) {
+        if (!this._isScope(scope)) return null
+        try {
+            var gr = new GlideRecord(this.STORE_TABLE)
+            if (gr.get('scope', scope)) return gr
+        } catch (e) {
+            gs.warn(this.LOG + 'sys_store_app unreadable for ' + scope + ': ' + e)
+        }
+        return null
+    },
+
+    _installedVersion: function (scope) {
+        var app = this._storeByScope(scope)
+        return app ? app.getValue('version') || '' : ''
+    },
+
+    _busyAppIds: function () {
+        var busy = {}
+        try {
+            var gr = new GlideRecord(this.LOG_TABLE)
+            gr.addEncodedQuery('u_statusIN' + this.OPEN_STATUSES)
+            gr.setLimit(this.ROW_CAP * 4)
+            gr.query()
+            while (gr.next()) {
+                var id = gr.getValue('u_store_app_id')
+                if (id) busy[id] = true
+            }
+        } catch (e) {
+            gs.warn(this.LOG + '_busyAppIds: ' + e)
+        }
+        return busy
+    },
+
+    _firstSession: function (encodedQuery) {
+        try {
+            var gr = new GlideRecord(this.LOG_TABLE)
+            gr.addEncodedQuery(encodedQuery)
+            gr.orderByDesc('sys_created_on')
+            gr.setLimit(1)
+            gr.query()
+            if (gr.next()) return gr.getValue('u_session_id') || ''
+        } catch (e) {
+            gs.warn(this.LOG + '_firstSession: ' + e)
+        }
+        return ''
+    },
+
+    /* scope -> installed version map stored on the row for later diagnostics */
+    _snapshot: function (scope, current) {
+        var map = {}
+        map[scope] = current
+        try {
+            var pairs = this._depPairs(scope)
+            for (var i = 0; i < pairs.length; i++) {
+                var dep = this._storeByScope(pairs[i].scope)
+                map[pairs[i].scope] = dep ? dep.getValue('version') || '' : ''
+            }
+        } catch (e) {
+            gs.warn(this.LOG + '_snapshot: ' + e)
+        }
+        return this._truncate(JSON.stringify(map), 4000)
+    },
+
+    _category: function (products) {
+        if (!products) return ''
+        try {
+            var parsed = JSON.parse(products)
+            if (parsed && parsed.length && parsed[0] && parsed[0].productFamily) return String(parsed[0].productFamily)
+        } catch (e) {
+            /* products is free-form JSON; an unparsable value is not an error */
+        }
+        return ''
+    },
+
+    _bool: function (gr, field) {
+        var value = gr.getValue(field)
+        return value === '1' || value === 'true'
+    },
+
+    _int: function (value) {
+        var parsed = parseInt(value, 10)
+        return isNaN(parsed) ? 0 : parsed
+    },
+
+    _truncate: function (text, max) {
+        var value = text === null || text === undefined ? '' : String(text)
+        return value.length > max ? value.substring(0, max) : value
+    },
+
+    _nowString: function () {
+        return new GlideDateTime().getValue()
+    },
+
+    _guid: function () {
+        var id = ''
+        try {
+            id = String(gs.generateGUID() || '')
+                .replace(/[^0-9a-f]/gi, '')
+                .toLowerCase()
+        } catch (e) {
+            id = ''
+        }
+        while (id.length < 32) id += Math.floor(Math.random() * 16).toString(16)
+        return id.substring(0, 32)
+    },
+
+    type: 'PluginUpdaterAjax',
+})
