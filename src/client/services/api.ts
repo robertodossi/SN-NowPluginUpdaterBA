@@ -205,7 +205,26 @@ export interface SuitePlan {
     counts: Record<SuiteMemberState | 'members' | 'installed' | 'notInstalled', number>
     /** Non-empty when this suite version cannot be launched. */
     blockReason: string
+    /**
+     * Experimental: the suite is newer than the installed one but no member
+     * needs an update. An align batch (one app, already at its version, tagged
+     * gc_id:<suite>) is offered so the platform can register the suite.
+     */
+    alignOnly?: boolean
+    /** The member that tags the align batch (sys_store_app sys_id + installed version). */
+    alignApp?: SuiteAlignApp | null
+    /** Highest installed version of this suite name ('' when none). */
+    installedVersion?: string
 }
+
+export interface SuiteAlignApp {
+    appId: string
+    scope: string
+    name: string
+    version: string
+}
+
+export type SuiteBatchMode = 'update' | 'align'
 
 export interface SuiteInstallPayload {
     install_plan: {
@@ -225,7 +244,7 @@ export interface SuiteInstallPayload {
 
 export interface CreateSuiteBatchResult {
     sessionId: string
-    rows?: (BatchRow & { role?: 'member' | 'dependency' })[]
+    rows?: (BatchRow & { role?: 'member' | 'dependency' | 'align' })[]
     skipped?: { appId: string; name: string; reason: string }[]
     payload?: SuiteInstallPayload | null
     busy?: boolean
@@ -238,10 +257,14 @@ export const getSuiteData = () =>
 export const getSuitePlan = (suiteId: string) =>
     callJson<{ plan?: SuitePlan | null; error?: string | null }>('getSuitePlan', { suiteId })
 
-export const createSuiteBatch = (suiteId: string, dependencies: { id: string; version: string }[]) =>
+export const createSuiteBatch = (
+    suiteId: string,
+    dependencies: { id: string; version: string }[],
+    mode: SuiteBatchMode = 'update',
+) =>
     callJson<CreateSuiteBatchResult>(
         'createSuiteBatch',
-        { suiteId, dependencies: JSON.stringify(dependencies) },
+        { suiteId, dependencies: JSON.stringify(dependencies), mode },
         WRITE_TIMEOUT,
     )
 

@@ -10,6 +10,7 @@ import {
     getSuiteData,
     getSuitePlan,
     type BatchStatus,
+    type SuiteBatchMode,
     type SuiteMemberState,
     type SuiteOverview,
     type SuitePlan,
@@ -28,9 +29,25 @@ type RunState = {
     sessionId: string
     status: BatchStatus | null
     message: string
+    /** 'align' = experimental Align suite batch. */
+    mode: SuiteBatchMode
+    /** Suite the run targets (used to verify an align run after it finished). */
+    suiteName: string
+    suiteVersion: string
+    /** Align runs: did the platform register the target suite as installed? */
+    registered: boolean | null
 }
 
-const IDLE: RunState = { phase: 'idle', sessionId: '', status: null, message: '' }
+const IDLE: RunState = {
+    phase: 'idle',
+    sessionId: '',
+    status: null,
+    message: '',
+    mode: 'update',
+    suiteName: '',
+    suiteVersion: '',
+    registered: null,
+}
 
 const STATE_META: Record<SuiteMemberState, { label: string; color: 'info' | 'positive' | 'warning' | 'critical' | 'gray' }> = {
     update: { label: 'Needs update', color: 'info' },
@@ -122,12 +139,40 @@ export default function SuitePanel({
                 if (stopped || !mounted.current) return
                 if (status.done) {
                     const counts = status.counts ?? {}
-                    setRun({
-                        phase: 'done',
-                        sessionId: run.sessionId,
-                        status,
-                        message: `Suite install finished: ${counts.complete ?? 0} updated, ${counts.failed ?? 0} failed, ${counts.cancelled ?? 0} cancelled.`,
-                    })
+                    if (run.mode === 'align') {
+                        stopped = true
+                        /* Success only when the suite now shows the target version as installed. */
+                        let registered = false
+                        let checkError = ''
+                        try {
+                            const data = await getSuiteData()
+                            registered = (data.suites ?? []).some(
+                                (suite) =>
+                                    suite.name === run.suiteName && suite.installed?.version === run.suiteVersion,
+                            )
+                        } catch (caught) {
+                            checkError = messageOf(caught)
+                        }
+                        if (!mounted.current) return
+                        const rowMessage = status.rows?.[0]?.message || ''
+                        setRun((previous) => ({
+                            ...previous,
+                            phase: 'done',
+                            status,
+                            registered,
+                            message: registered
+                                ? `The platform now registers ${run.suiteName} ${run.suiteVersion} as installed.`
+                                : `The platform did not register ${run.suiteName} ${run.suiteVersion} as installed.${rowMessage ? ` ${rowMessage}` : ''}${checkError ? ` (Suite check failed: ${checkError})` : ''}`,
+                        }))
+                    } else {
+                        setRun((previous) => ({
+                            ...previous,
+                            phase: 'done',
+                            sessionId: run.sessionId,
+                            status,
+                            message: `Suite install finished: ${counts.complete ?? 0} updated, ${counts.failed ?? 0} failed, ${counts.cancelled ?? 0} cancelled.`,
+                        }))
+                    }
                     suites.reload()
                     setPlanTick((tick) => tick + 1)
                     onFinished()
@@ -148,13 +193,17 @@ export default function SuitePanel({
 
     const startSuite = async (dependencies: SuiteDependency[]) => {
         if (!plan || active) return
-        setRun({ ...IDLE, phase: 'starting' })
+        const mode: SuiteBatchMode = plan.alignOnly ? 'align' : 'update'
+        const target = { mode, suiteName: plan.suite.name, suiteVersion: plan.suite.version }
+        setRun({ ...IDLE, ...target, phase: 'starting' })
         try {
-            const launch = await launchSuiteInstall(plan.suite.sysId, dependencies)
+            const launch = await launchSuiteInstall(plan.suite.sysId, mode === 'align' ? [] : dependencies, mode)
             if (!mounted.current) return
             setConfirmOpen(false)
             const skipped = launch.batch.skipped?.length ?? 0
             setRun({
+                ...IDLE,
+                ...target,
                 phase: 'running',
                 sessionId: launch.sessionId,
                 status: null,
@@ -165,7 +214,7 @@ export default function SuitePanel({
         } catch (caught) {
             if (!mounted.current) return
             setConfirmOpen(false)
-            setRun({ ...IDLE, phase: 'error', message: messageOf(caught) })
+            setRun({ ...IDLE, ...target, phase: 'error', message: messageOf(caught) })
             setPlanTick((tick) => tick + 1)
             onFinished()
         }
@@ -267,10 +316,23 @@ export default function SuitePanel({
                             }}
                         />
                         <Button
-                            label={active ? 'Suite update running\u2026' : 'Update suite'}
+                            label={
+                                active
+                                    ? run.mode === 'align'
+                                        ? 'Suite align running\u2026'
+                                        : 'Suite update running\u2026'
+                                    : plan?.alignOnly
+                                      ? 'Align suite'
+                                      : 'Update suite'
+                            }
                             variant="primary"
                             disabled={!canUpdate}
-                            tooltipContent={blockedBy || 'Update the installed member applications to this suite version.'}
+                            tooltipContent={
+                                blockedBy ||
+                                (plan?.alignOnly
+                                    ? 'Experimental: run a batch tagged with this suite so the platform can register it as installed.'
+                                    : 'Update the installed member applications to this suite version.')
+                            }
                             onClicked={() => setConfirmOpen(true)}
                         />
                     </div>
@@ -291,6 +353,13 @@ export default function SuitePanel({
                             </p>
                             {plan.blockReason && !blockedBy.startsWith('Wait') ? (
                                 <Alert status="info" content={plan.blockReason} />
+                            ) : null}
+                            {plan.alignOnly && plan.alignApp ? (
+                                <Alert
+                                    status="info"
+                                    header="Suite version not registered (experimental Align suite)"
+                                    content={`All installed member apps already match or exceed ${plan.suite.version}. The suite still shows ${plan.installedVersion || 'an older version'} because the apps were updated individually. Align suite runs a batch tagged with this suite (one app, already at its version) so the platform can register ${plan.suite.version} as installed. Experimental \u2014 try it on a test instance first.`}
+                                />
                             ) : null}
                             {shownRows.length ? (
                                 <div className="npu-table-wrap">
@@ -343,11 +412,21 @@ export default function SuitePanel({
                 <div className="npu-stack npu-stack--tight" aria-live="polite">
                     <Alert
                         status="info"
-                        header={run.phase === 'starting' ? 'Starting the suite update' : 'Suite update in progress'}
+                        header={
+                            run.mode === 'align'
+                                ? run.phase === 'starting'
+                                    ? 'Starting the suite align'
+                                    : 'Suite align in progress'
+                                : run.phase === 'starting'
+                                  ? 'Starting the suite update'
+                                  : 'Suite update in progress'
+                        }
                         content={
                             run.phase === 'starting'
                                 ? 'Creating the batch and launching the install\u2026'
-                                : `${counts.complete ?? 0} of ${counts.total ?? rows.length} applications updated. ${run.message}`
+                                : run.mode === 'align'
+                                  ? `Waiting for the batch to finish and for the platform to register ${run.suiteName} ${run.suiteVersion}. ${run.message}`
+                                  : `${counts.complete ?? 0} of ${counts.total ?? rows.length} applications updated. ${run.message}`
                         }
                     />
                     {run.phase === 'running' ? (
@@ -371,13 +450,36 @@ export default function SuitePanel({
             ) : null}
             {run.phase === 'done' ? (
                 <div className="npu-stack npu-stack--tight">
-                    <Alert status={(counts.failed ?? 0) > 0 ? 'warning' : 'positive'} content={run.message} />
+                    <Alert
+                        status={
+                            run.mode === 'align'
+                                ? run.registered
+                                    ? 'positive'
+                                    : 'warning'
+                                : (counts.failed ?? 0) > 0
+                                  ? 'warning'
+                                  : 'positive'
+                        }
+                        header={
+                            run.mode === 'align'
+                                ? run.registered
+                                    ? 'Suite registered'
+                                    : 'Platform did not register the suite'
+                                : undefined
+                        }
+                        content={run.message}
+                    />
                     <div className="npu-row">
                         <Button label="Open in monitor" variant="secondary" onClicked={() => onOpenMonitor(run.sessionId)} />
                     </div>
                 </div>
             ) : null}
-            {run.phase === 'error' ? <ErrorNotice header="Suite update failed to start" message={run.message} /> : null}
+            {run.phase === 'error' ? (
+                <ErrorNotice
+                    header={run.mode === 'align' ? 'Suite align failed to start' : 'Suite update failed to start'}
+                    message={run.message}
+                />
+            ) : null}
 
             {plan ? (
                 <SuiteConfirmModal

@@ -35,9 +35,11 @@ export default function SuiteConfirmModal({
     const members = plan.rows.filter((row) => row.state === 'update')
     const skipped = plan.rows.filter((row) => row.state === 'unavailable' || row.state === 'blocked')
     const downgrades = plan.counts.downgrade ?? 0
+    const alignApp = plan.alignOnly ? (plan.alignApp ?? null) : null
 
     useEffect(() => {
-        if (!opened) return undefined
+        /* Align batches never ask the native dependency resolver. */
+        if (!opened || alignApp) return undefined
         let cancelled = false
         setLoading(true)
         setDeps([])
@@ -58,6 +60,56 @@ export default function SuiteConfirmModal({
     }, [opened, plan.suite.sysId])
 
     const target = `${plan.suite.name} ${plan.suite.version}`
+
+    if (alignApp) {
+        return (
+            <Modal
+                opened={opened}
+                size="md"
+                headerLabel={`Align ${target} on ${instanceName || 'this instance'}?`}
+                onOpenedSet={onCancel}
+            >
+                <div className="npu-stack npu-stack--tight">
+                    <div className="npu-modal-actions" role="group" aria-label="Confirm or cancel the suite align">
+                        <span className="npu-btn3d">
+                            <Button label="Cancel" variant="secondary" onClicked={onCancel} />
+                        </span>
+                        <span className="npu-btn3d">
+                            <Button
+                                label={busy ? 'Starting\u2026' : 'Align suite'}
+                                variant="primary"
+                                disabled={busy}
+                                onClicked={() => onConfirm([])}
+                            />
+                        </span>
+                    </div>
+
+                    <Alert
+                        status="info"
+                        header="Nothing will be upgraded"
+                        content={`One batch install tagged with ${target} will request a single application at the version that is already installed, so the platform can register ${plan.suite.version} as installed (currently ${plan.installedVersion || 'an older version'}).`}
+                    />
+
+                    <h3 style={{ margin: 0, fontSize: '1rem' }}>Application in the batch (1)</h3>
+                    <ul className="npu-deplist">
+                        <li>
+                            {alignApp.name} <code>{alignApp.scope}</code> {`${alignApp.version} (already installed)`}
+                        </li>
+                    </ul>
+
+                    <Alert
+                        status="warning"
+                        header="Experimental"
+                        content="The platform may reject a batch that requests an already-installed version, or finish it without registering the suite. Try it on a test instance first."
+                    />
+                    <p className="npu-muted">
+                        The result is recorded in the Install Log and can be followed in the monitor. The row counts as
+                        complete only when the platform marks the suite version as installed.
+                    </p>
+                </div>
+            </Modal>
+        )
+    }
 
     return (
         <Modal

@@ -6,6 +6,7 @@ import {
     createSuiteBatch,
     failRow,
     type CreateSuiteBatchResult,
+    type SuiteBatchMode,
     type SuitePlan,
 } from './api'
 
@@ -89,6 +90,8 @@ const updatableMembers = (plan: SuitePlan) => plan.rows.filter((row) => row.stat
  * application id/version are dropped; the server re-validates the rest.
  */
 export async function resolveSuiteDependencies(plan: SuitePlan): Promise<SuiteDependency[]> {
+    /* Align batches request one already-installed version: no dependency resolution. */
+    if (plan.alignOnly) return []
     const members = updatableMembers(plan)
     if (!members.length) return []
     const result = await appManagerPost<{ dependencies?: unknown }>(
@@ -137,11 +140,19 @@ const trackerOf = (result: Record<string, any> | null): string => {
  * Creates the logged suite batch, launches ONE native batch install for it
  * and binds the returned execution tracker to every row. When the launch
  * fails the queued rows are marked failed so the log tells the truth.
+ *
+ * mode 'align' (experimental): no dependency list is sent; the server builds
+ * a one-package batch tagged gc_id:<suite> for an already-installed member.
  */
-export async function launchSuiteInstall(suiteId: string, dependencies: SuiteDependency[]): Promise<SuiteLaunch> {
+export async function launchSuiteInstall(
+    suiteId: string,
+    dependencies: SuiteDependency[],
+    mode: SuiteBatchMode = 'update',
+): Promise<SuiteLaunch> {
     const batch = await createSuiteBatch(
         suiteId,
-        dependencies.map(({ id, version }) => ({ id, version })),
+        mode === 'align' ? [] : dependencies.map(({ id, version }) => ({ id, version })),
+        mode,
     )
     if (!batch.sessionId || !batch.payload || !batch.rows?.length) {
         throw new Error(batch.error || 'The suite batch could not be created.')
@@ -153,7 +164,11 @@ export async function launchSuiteInstall(suiteId: string, dependencies: SuiteDep
 
     let progressId = ''
     try {
-        const result = await appManagerPost<Record<string, any>>('/product/install', batch.payload, 'Suite install')
+        const result = await appManagerPost<Record<string, any>>(
+            '/product/install',
+            batch.payload,
+            mode === 'align' ? 'Suite align' : 'Suite install',
+        )
         progressId = trackerOf(result)
         if (!progressId) {
             const reason = String(result?.error ?? result?.message ?? result?.status_message ?? '').trim()
