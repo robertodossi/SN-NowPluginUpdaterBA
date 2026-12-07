@@ -207,21 +207,26 @@ export interface SuitePlan {
     blockReason: string
     /**
      * Experimental: the suite is newer than the installed one but no member
-     * needs an update. An align batch (one app, already at its version, tagged
-     * gc_id:<suite>) is offered so the platform can register the suite.
+     * needs an update. An align batch (ONE not-yet-installed member app chosen
+     * from alignCandidates, tagged gc_id:<suite>) is offered so the platform
+     * can register the suite.
      */
     alignOnly?: boolean
-    /** The member that tags the align batch (sys_store_app sys_id + installed version). */
-    alignApp?: SuiteAlignApp | null
+    /** Not-installed suite members whose suite version is installable (sorted by name, max 300). */
+    alignCandidates?: SuiteAlignCandidate[]
     /** Highest installed version of this suite name ('' when none). */
     installedVersion?: string
 }
 
-export interface SuiteAlignApp {
+export interface SuiteAlignCandidate {
+    /** sys_app_version.source_app_id (package id for the install plan). */
     appId: string
     scope: string
     name: string
+    /** Matched sys_app_version.version that will be requested. */
     version: string
+    /** Target-version manifest dependencies ("scope:version,..."), for the native resolver. */
+    dependencies?: string
 }
 
 export type SuiteBatchMode = 'update' | 'align'
@@ -261,10 +266,17 @@ export const createSuiteBatch = (
     suiteId: string,
     dependencies: { id: string; version: string }[],
     mode: SuiteBatchMode = 'update',
+    /** Align mode only: appId of the chosen alignCandidate (sent as sysparm_align_app). */
+    alignAppId = '',
 ) =>
     callJson<CreateSuiteBatchResult>(
         'createSuiteBatch',
-        { suiteId, dependencies: JSON.stringify(dependencies), mode },
+        {
+            suiteId,
+            dependencies: JSON.stringify(dependencies),
+            mode,
+            ...(mode === 'align' ? { align_app: alignAppId } : {}),
+        },
         WRITE_TIMEOUT,
     )
 

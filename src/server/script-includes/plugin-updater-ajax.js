@@ -528,7 +528,12 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         return JSON.stringify(out)
     },
 
-    /** Installed member apps of one suite version, current vs suite version. */
+    /**
+     * Installed member apps of one suite version, current vs suite version.
+     * When nothing needs an update but the suite is newer than the installed
+     * one, plan.alignOnly / plan.alignCandidates list the not-installed
+     * members that can tag an experimental Align suite batch.
+     */
     getSuitePlan: function () {
         var denied = this._guard('getSuitePlan')
         if (denied) return denied
@@ -1448,11 +1453,13 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
 
         var rows = []
         var notInstalled = 0
+        var missingScopes = []
         for (var i = 0; i < scopes.length; i++) {
             var s = scopes[i]
             var app = installed[s]
             if (!app) {
                 notInstalled++
+                missingScopes.push(s)
                 continue
             }
             var target = targets[s]
@@ -1525,23 +1532,30 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         for (var q = 0; q < rows.length; q++) counts[rows[q].state]++
 
         var blockReason = this._suiteBlockReason(suite)
-        var alignApp = null
+        var alignCandidates = []
         var installedSuite = this._suiteInstalledVersion(suite.name)
         if (!blockReason && !counts.update) {
             /* Experimental "Align suite": every installed member already matches
                or exceeds the suite version (apps updated individually), so the
                platform never flipped sys_suite_config.installed. Offer a batch
-               tagged gc_id:<suite> with one already-installed app instead. */
-            if (installedSuite && this._cmpVersion(suite.version, installedSuite) > 0) alignApp = this._suiteAlignApp(rows)
-            if (!alignApp) blockReason = 'No installed member application of this suite needs an update.'
+               tagged gc_id:<suite> that installs ONE not-yet-installed member
+               app (chosen by the user) at its suite version instead. */
+            if (installedSuite && this._cmpVersion(suite.version, installedSuite) > 0) {
+                alignCandidates = this._suiteAlignCandidates(missingScopes, targets)
+                if (!alignCandidates.length)
+                    blockReason =
+                        'All installed member apps already match or exceed suite ' +
+                        suite.version +
+                        ', and no not-installed member app of the suite is available to tag the suite install. The suite will be registered with the next suite version that contains an update.'
+            } else blockReason = 'No installed member application of this suite needs an update.'
         }
         return {
             suite: suite,
             rows: rows,
             counts: counts,
             blockReason: blockReason,
-            alignOnly: Boolean(alignApp),
-            alignApp: alignApp,
+            alignOnly: alignCandidates.length > 0,
+            alignCandidates: alignCandidates,
             installedVersion: installedSuite,
         }
     },
@@ -1562,47 +1576,75 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         return best
     },
 
-    ALIGN_PREFERRED_SCOPE: 'sn_generative_ai',
+    ALIGN_CANDIDATE_CAP: 300,
 
     /**
-     * The member used to tag an align batch: a 'current' member whose installed
-     * version exists in sys_app_version and is not blocked. Generative AI
-     * Controller (the suite's "App version" in the native UI) is preferred,
-     * otherwise the first such member alphabetically by name.
+     * Align candidates: suite members whose scope is NOT installed/active on
+     * the instance and whose suite version exists in sys_app_version (exact,
+     * or newest build of a -SNAPSHOT suite version) without block_install.
+     * Each: { appId (sys_app_version.source_app_id), scope, name, version,
+     * dependencies (target manifest, for the native resolver) }. Sorted by
+     * name, capped at ALIGN_CANDIDATE_CAP.
      */
-    _suiteAlignApp: function (rows) {
-        var current = []
-        for (var i = 0; i < rows.length; i++) if (rows[i].state === 'current' && rows[i].appId) current.push(rows[i])
-        if (!current.length) return null
-        var preferred = this.ALIGN_PREFERRED_SCOPE
-        current.sort(function (a, b) {
-            if ((a.scope === preferred) !== (b.scope === preferred)) return a.scope === preferred ? -1 : 1
+    _suiteAlignCandidates: function (missingScopes, targets) {
+        var out = []
+        if (!missingScopes || !missingScopes.length) return out
+        var byScope = {}
+        for (var c = 0; c < missingScopes.length; c += 100) {
+            try {
+                var chunk = missingScopes.slice(c, c + 100)
+                /* Narrow to the suite versions when the chunk has no -SNAPSHOT
+                   target (those need every build of the base version). */
+                var versionsIn = []
+                var anySnapshot = false
+                for (var t = 0; t < chunk.length; t++) {
+                    var tv = targets[chunk[t]]
+                    if (!tv) continue
+                    if (/snapshot/i.test(tv)) anySnapshot = true
+                    else if (versionsIn.indexOf(tv) < 0) versionsIn.push(tv)
+                }
+                var av = new GlideRecord(this.APP_VERSION_TABLE)
+                av.addQuery('scope', 'IN', chunk.join(','))
+                if (!anySnapshot && versionsIn.length) av.addQuery('version', 'IN', versionsIn.join(','))
+                av.setLimit(10000)
+                av.query()
+                while (av.next()) {
+                    if (this._bool(av, 'block_install')) continue
+                    var appId = this._sysId(av.getValue('source_app_id'))
+                    if (!appId) continue
+                    var scope = String(av.getValue('scope') || '')
+                    if (!byScope[scope]) byScope[scope] = []
+                    byScope[scope].push({
+                        appId: appId,
+                        version: av.getValue('version') || '',
+                        name: av.getValue('name') || av.getValue('title') || scope,
+                        dependencies: av.getValue('dependencies') || '',
+                    })
+                }
+            } catch (e) {
+                gs.warn(this.LOG + '_suiteAlignCandidates sys_app_version: ' + e)
+            }
+        }
+        for (var i = 0; i < missingScopes.length; i++) {
+            var s = missingScopes[i]
+            var target = targets[s]
+            if (!target || !byScope[s]) continue
+            var match = this._matchVersion(byScope[s], target)
+            if (!match) continue
+            out.push({
+                appId: match.appId,
+                scope: s,
+                name: match.name,
+                version: match.version,
+                dependencies: match.dependencies,
+            })
+        }
+        out.sort(function (a, b) {
             var x = String(a.name || '').toLowerCase()
             var y = String(b.name || '').toLowerCase()
             return x < y ? -1 : x > y ? 1 : 0
         })
-        for (var j = 0; j < current.length; j++) {
-            var row = current[j]
-            if (this._alignVersionUsable(row.appId, row.current))
-                return { appId: row.appId, scope: row.scope, name: row.name, version: row.current }
-        }
-        return null
-    },
-
-    /** sys_app_version has this exact version for the app and it is not blocked. */
-    _alignVersionUsable: function (appId, version) {
-        if (!appId || !version) return false
-        try {
-            var av = new GlideRecord(this.APP_VERSION_TABLE)
-            av.addQuery('source_app_id', appId)
-            av.addQuery('version', version)
-            av.setLimit(5)
-            av.query()
-            while (av.next()) if (!this._bool(av, 'block_install')) return true
-        } catch (e) {
-            gs.warn(this.LOG + '_alignVersionUsable ' + appId + ': ' + e)
-        }
-        return false
+        return out.slice(0, this.ALIGN_CANDIDATE_CAP)
     },
 
     /** Exact version match, or the newest build of a -SNAPSHOT suite version. */
@@ -1689,91 +1731,171 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
      * exceeds it, the platform only marks the suite installed when a batch
      * install plan whose notes are exactly "gc_id:<sys_suite_config sys_id>"
      * completes (script action "Update suite app install status"). An align
-     * batch requests ONE member at its already-installed version, tagged with
-     * the suite. Success is judged by sys_suite_config.installed, never by the
-     * app version (which matches from the start).
+     * batch installs ONE suite member app that is not installed yet (chosen
+     * by the user from plan.alignCandidates) at its suite version, plus any
+     * missing dependencies, tagged with the suite. The anchor row succeeds
+     * only when the app is installed at that version AND
+     * sys_suite_config.installed flipped to true.
      * ------------------------------------------------------------------ */
 
     BATCH_PLAN_TABLE: 'sys_batch_install_plan',
     BATCH_DONE_STATES: 'installed,partial_install,failed,invalid,rolled_back',
     BATCH_OK_STATES: 'installed,partial_install',
 
-    /** Builds the single-row align batch. `out` is the createSuiteBatch result shell. */
+    /**
+     * Builds the align batch: missing dependencies first, then the chosen
+     * not-installed suite member (sysparm_align_app). `out` is the
+     * createSuiteBatch result shell. Everything is re-validated against the
+     * freshly computed plan; nothing but the candidate id comes from the client.
+     */
     _createAlignBatch: function (suiteId, plan, out) {
-        var align = plan.alignOnly ? plan.alignApp : null
-        if (!align) {
+        if (!plan.alignOnly || !plan.alignCandidates || !plan.alignCandidates.length) {
             out.error =
                 plan.counts && plan.counts.update
                     ? 'Some member applications still need an update; use Update suite instead of Align suite.'
-                    : 'Align suite is not available: the suite is not newer than the installed one or no member application can tag the batch.'
+                    : 'Align suite is not available: the suite is not newer than the installed one or no not-installed member application can tag the suite install.'
             return out
         }
-        /* Re-validate: suite still newer than installed, still nothing to update
-           (both implied by alignOnly) and the tag app still installed at that version. */
-        var app = new GlideRecord(this.STORE_TABLE)
-        if (!app.get(align.appId) || !this._bool(app, 'active') || String(app.getValue('version') || '') !== String(align.version)) {
-            out.error = align.name + ' is no longer installed at version ' + align.version + '. Refresh the suites and try again.'
+        var alignId = this._sysId(this._param('align_app'))
+        if (!alignId) {
+            out.error = 'Choose the suite member application to install for Align suite.'
             return out
         }
-        if (this._busyAppIds()[align.appId]) {
+        var align = null
+        for (var a = 0; a < plan.alignCandidates.length; a++)
+            if (plan.alignCandidates[a].appId === alignId) {
+                align = plan.alignCandidates[a]
+                break
+            }
+        if (!align) {
+            out.error =
+                'The chosen application is no longer available for Align suite (already installed, version not available or blocked). Refresh the suites and try again.'
+            return out
+        }
+        var busy = this._busyAppIds()
+        if (busy[align.appId]) {
             out.error = align.name + ' is already being installed in an open batch row.'
             return out
         }
 
+        /* Dependencies: same server-side re-check as the normal suite batch. */
+        var deps = []
+        var taken = {}
+        taken[align.appId] = true
+        var requested = this._suiteDepList(this._param('dependencies'))
+        for (var d = 0; d < requested.length; d++) {
+            var dep = requested[d]
+            if (taken[dep.id]) continue
+            var resolved = this._suiteDepCheck(dep)
+            if (!resolved) continue /* already satisfied on the instance */
+            if (resolved.reason) {
+                out.skipped.push({ appId: dep.id, name: resolved.name, reason: resolved.reason })
+                continue
+            }
+            if (busy[dep.id]) {
+                out.skipped.push({ appId: dep.id, name: resolved.name, reason: 'Already being installed in an open batch row.' })
+                continue
+            }
+            taken[dep.id] = true
+            deps.push(resolved)
+        }
+
         var sessionId = this._guid()
-        var log = new GlideRecord(this.LOG_TABLE)
-        log.initialize()
-        log.setValue('u_app_name', align.name)
-        log.setValue('u_app_scope', align.scope)
-        log.setValue('u_store_app_id', align.appId)
-        log.setValue('u_product_category', this._truncate('AI Suite align ' + plan.suite.name + ' ' + plan.suite.version, 100))
-        log.setValue('u_previous_version', align.version)
-        log.setValue('u_target_version', align.version)
-        log.setValue('u_status', 'queued')
-        log.setValue('u_percent_complete', 0)
-        log.setValue('u_session_id', sessionId)
-        log.setValue('u_triggered_by', gs.getUserID())
-        log.setValue(
-            'u_dependency_snapshot',
-            this._truncate(
-                JSON.stringify({
-                    gc_id: suiteId,
-                    suite: plan.suite.name,
-                    suite_version: plan.suite.version,
-                    installed_suite_version: plan.installedVersion || '',
-                    role: 'align',
-                }),
-                4000
+        var user = gs.getUserID()
+        var category = this._truncate('AI Suite align ' + plan.suite.name + ' ' + plan.suite.version, 100)
+        var self = this
+        var insertRow = function (item) {
+            var log = new GlideRecord(self.LOG_TABLE)
+            log.initialize()
+            log.setValue('u_app_name', item.name)
+            log.setValue('u_app_scope', item.scope)
+            log.setValue('u_store_app_id', item.id)
+            log.setValue('u_product_category', category)
+            log.setValue('u_previous_version', item.current)
+            log.setValue('u_target_version', item.target)
+            log.setValue('u_status', 'queued')
+            log.setValue('u_percent_complete', 0)
+            log.setValue('u_session_id', sessionId)
+            log.setValue('u_triggered_by', user)
+            log.setValue(
+                'u_dependency_snapshot',
+                self._truncate(
+                    JSON.stringify({
+                        gc_id: suiteId,
+                        suite: plan.suite.name,
+                        suite_version: plan.suite.version,
+                        installed_suite_version: plan.installedVersion || '',
+                        role: item.role,
+                    }),
+                    4000
+                )
             )
-        )
-        var rowId = log.insert()
-        if (!rowId) {
+            return log.insert()
+        }
+
+        /* Anchor row first so a failed insert leaves nothing behind. */
+        var anchor = {
+            id: align.appId,
+            name: align.name,
+            scope: align.scope,
+            current: '',
+            target: String(align.version),
+            role: 'align',
+        }
+        var anchorRowId = insertRow(anchor)
+        if (!anchorRowId) {
             out.error = 'Could not create the install-log row for the align batch.'
             return out
         }
-        out.sessionId = sessionId
+
+        var packages = []
+        for (var k = 0; k < deps.length && out.rows.length < this.ROW_CAP - 1; k++) {
+            var item = deps[k]
+            var rowId = insertRow(item)
+            if (!rowId) {
+                out.skipped.push({ appId: item.id, name: item.name, reason: 'Could not create the install-log row.' })
+                continue
+            }
+            out.rows.push({
+                rowId: rowId,
+                appId: item.id,
+                name: item.name,
+                scope: item.scope,
+                current: item.current,
+                target: item.target,
+                role: 'dependency',
+            })
+            packages.push({
+                id: item.id,
+                type: 'application',
+                requested_version: String(item.target),
+                load_demo_data: false,
+                notes: 'Dependency: ' + item.name,
+            })
+        }
         out.rows.push({
-            rowId: rowId,
-            appId: align.appId,
-            name: align.name,
-            scope: align.scope,
-            current: align.version,
-            target: align.version,
+            rowId: anchorRowId,
+            appId: anchor.id,
+            name: anchor.name,
+            scope: anchor.scope,
+            current: '',
+            target: anchor.target,
             role: 'align',
         })
+        packages.push({
+            id: anchor.id,
+            type: 'application',
+            requested_version: anchor.target,
+            load_demo_data: false,
+            notes: 'Parent Application: ' + anchor.name,
+        })
+
+        out.sessionId = sessionId
         out.payload = {
             install_plan: {
-                packages: [
-                    {
-                        id: align.appId,
-                        type: 'application',
-                        requested_version: String(align.version),
-                        load_demo_data: false,
-                        notes: 'Parent Application: ' + align.name,
-                    },
-                ],
-                product_id: align.appId,
-                name: 'Suite Align for ' + align.name + ' ' + plan.suite.version,
+                packages: packages,
+                product_id: anchor.id,
+                name: 'Suite Align for ' + anchor.name + ' ' + plan.suite.version,
                 notes: 'gc_id:' + suiteId,
             },
             type: 'application',
@@ -1826,19 +1948,37 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         return null
     },
 
+    /** Installed version of an ACTIVE sys_store_app with this scope ('' when not installed). */
+    _activeVersion: function (scope) {
+        var app = this._storeByScope(scope)
+        return app && this._bool(app, 'active') ? app.getValue('version') || '' : ''
+    },
+
     /**
-     * Align rows: complete only when sys_suite_config.installed became true for
-     * the gc_id; otherwise failed once the batch (plan / tracker) has finished.
+     * Align anchor rows: complete only when (a) the chosen app is installed
+     * and active at the target version AND (b) sys_suite_config[gc_id].installed
+     * is true. Dependency rows of an align batch reconcile like normal rows.
      */
     _reconcileAlignRow: function (gr) {
         var status = gr.getValue('u_status') || 'queued'
         var snap = this._rowSnapshot(gr) || {}
         var suiteId = this._sysId(snap.gc_id)
-        var suiteLabel = (snap.suite || 'the suite') + ' ' + (snap.suite_version || '')
+        var suiteVersion = String(snap.suite_version || '')
+        var suiteLabel = (snap.suite || 'the suite') + ' ' + suiteVersion
         var progressId = this._sysId(gr.getValue('u_progress_id'))
+        var name = gr.getValue('u_app_name') || gr.getValue('u_app_scope') || 'the application'
+        var target = gr.getValue('u_target_version') || ''
+        var installedVersion = this._activeVersion(gr.getValue('u_app_scope') || '')
+        var appInstalled = Boolean(target && installedVersion && installedVersion === target)
+        var suiteOk = this._suiteIsInstalled(suiteId)
 
-        if (this._suiteIsInstalled(suiteId))
-            return this._finish(gr, 'complete', 100, 'Platform registered ' + suiteLabel + ' as installed.')
+        if (appInstalled && suiteOk)
+            return this._finish(
+                gr,
+                'complete',
+                100,
+                'Installed ' + name + ' ' + target + '; the platform registered ' + suiteLabel + ' as installed.'
+            )
 
         /* Not launched yet: same queued / stale handling as every other row. */
         if (status === 'queued' && !progressId) {
@@ -1862,7 +2002,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
                     tracker ? tracker.percent : this._int(gr.getValue('u_percent_complete')),
                     'Align batch did not finish within ' +
                         Math.round(this._staleMs(gr) / 3600000) +
-                        ' hours and the platform did not register the suite (batch state: ' +
+                        ' hours (batch state: ' +
                         detail +
                         ').'
                 )
@@ -1870,19 +2010,58 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             return status
         }
 
-        /* The suite flag is set by an event-driven script action after the
-           batch completes; give it a short grace window to catch up. */
-        var okBatch = batch ? this.BATCH_OK_STATES.split(',').indexOf(batchState) > -1 : tracker && tracker.state === 'success'
-        var settling = okBatch || (batch && !batchDone) /* tracker ended before the plan state caught up */
-        var lastChange = (batch && batch.updated) || (tracker && tracker.updated) || ''
-        if (settling && this._msSince(lastChange) < this.GRACE_MS)
-            return this._progress(gr, tracker || { percent: 99, message: 'Batch finished; waiting for the platform to register the suite.' })
+        var okBatch = batch
+            ? this.BATCH_OK_STATES.split(',').indexOf(batchState) > -1
+            : Boolean(tracker && tracker.state === 'success')
+        var trackerFailed = tracker && (tracker.state === 'failed' || tracker.state === 'cancelled')
 
+        /* Batch failed (plan in a failed state, or tracker failed with no OK plan). */
+        if ((batchDone && !okBatch) || (!okBatch && trackerFailed)) {
+            if (tracker && tracker.state === 'cancelled' && !batchDone)
+                return this._finish(gr, 'cancelled', tracker.percent, tracker.message || 'The align batch was cancelled.')
+            return this._finish(
+                gr,
+                'failed',
+                tracker ? tracker.percent : 0,
+                'The align batch failed' +
+                    (tracker && tracker.message ? ': ' + tracker.message : '') +
+                    ' (batch state: ' +
+                    detail +
+                    ').'
+            )
+        }
+
+        /* Batch finished OK (or the tracker ended before the plan state caught
+           up). The store record and the suite flag (event-driven script
+           action) may lag; give them the GRACE_MS window. */
+        var lastChange = (batch && batch.updated) || (tracker && tracker.updated) || ''
+        if (this._msSince(lastChange) < this.GRACE_MS)
+            return this._progress(
+                gr,
+                tracker || { percent: 99, message: 'Batch finished; waiting for the platform to register the suite.' }
+            )
+
+        if (appInstalled)
+            return this._finish(
+                gr,
+                'failed',
+                tracker ? tracker.percent : 99,
+                'App ' + name + ' ' + target + ' was installed, but the platform did not register suite ' + suiteVersion + ' (batch state: ' + detail + ').'
+            )
         return this._finish(
             gr,
             'failed',
             tracker ? tracker.percent : 0,
-            'Platform did not register the suite (batch state: ' + detail + ').'
+            'The align batch finished but ' +
+                name +
+                ' is ' +
+                (installedVersion ? 'on ' + installedVersion : 'not installed') +
+                ' instead of ' +
+                (target || 'the target version') +
+                (suiteOk ? '' : ', and the platform did not register suite ' + suiteVersion) +
+                ' (batch state: ' +
+                detail +
+                ').'
         )
     },
 
@@ -1920,7 +2099,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
      * change is a failure, named after the version the app stayed on.
      */
     _reconcileRow: function (gr) {
-        /* Align rows already sit at their target version; judge them by the batch outcome. */
+        /* Align anchor rows also need the suite flag; dependency rows of an align batch fall through. */
         if (this._isAlignRow(gr)) return this._reconcileAlignRow(gr)
         var status = gr.getValue('u_status') || 'queued'
         var scope = gr.getValue('u_app_scope') || ''

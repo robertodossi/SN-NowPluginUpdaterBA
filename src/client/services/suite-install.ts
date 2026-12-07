@@ -88,21 +88,36 @@ const updatableMembers = (plan: SuitePlan) => plan.rows.filter((row) => row.stat
  * Asks the platform which extra applications the suite members need (same
  * call and payload as the Upgrade Console). Plugins and entries without an
  * application id/version are dropped; the server re-validates the rest.
+ *
+ * Align mode (plan.alignOnly): the check runs for the ONE chosen
+ * not-installed candidate (alignAppId) with its server-provided manifest.
  */
-export async function resolveSuiteDependencies(plan: SuitePlan): Promise<SuiteDependency[]> {
-    /* Align batches request one already-installed version: no dependency resolution. */
-    if (plan.alignOnly) return []
-    const members = updatableMembers(plan)
-    if (!members.length) return []
+export async function resolveSuiteDependencies(plan: SuitePlan, alignAppId = ''): Promise<SuiteDependency[]> {
+    let entries: { scope: string; version: string; dependencies: string }[] = []
+    let selectedAppId = ''
+    let excluded: Set<string>
+    if (plan.alignOnly) {
+        const candidate = (plan.alignCandidates ?? []).find((item) => item.appId === alignAppId)
+        if (!candidate) return []
+        entries = [{ scope: candidate.scope, version: candidate.version, dependencies: candidate.dependencies || '' }]
+        selectedAppId = candidate.appId
+        excluded = new Set([candidate.appId])
+    } else {
+        const members = updatableMembers(plan)
+        if (!members.length) return []
+        entries = members.map((row) => ({
+            scope: row.scope,
+            version: row.requestedVersion || row.target,
+            dependencies: row.dependencies || '',
+        }))
+        selectedAppId = members[0].appId
+        excluded = new Set(plan.rows.map((row) => row.appId))
+    }
     const result = await appManagerPost<{ dependencies?: unknown }>(
         '/batch/dependencies?targetRelease=false',
         {
-            dependencies: members.map((row) => ({
-                scope: row.scope,
-                version: row.requestedVersion || row.target,
-                dependencies: row.dependencies || '',
-            })),
-            suiteInfo: { selectedSuiteId: plan.suite.sysId, selectedAppId: members[0].appId },
+            dependencies: entries,
+            suiteInfo: { selectedSuiteId: plan.suite.sysId, selectedAppId },
         },
         'Dependency check',
     )
@@ -113,14 +128,13 @@ export async function resolveSuiteDependencies(plan: SuitePlan): Promise<SuiteDe
           ? (Object.values(raw as Record<string, unknown>) as Record<string, unknown>[])
           : []
 
-    const memberIds = new Set(plan.rows.map((row) => row.appId))
     const seen = new Set<string>()
     const out: SuiteDependency[] = []
     for (const dep of list) {
         if (!dep || typeof dep !== 'object') continue
         const id = String(dep.source_app_id ?? dep.id ?? '').trim()
         const version = String(dep.minVersion ?? dep.version ?? '').trim()
-        if (!SYS_ID.test(id) || !version || version === 'sys' || memberIds.has(id) || seen.has(id)) continue
+        if (!SYS_ID.test(id) || !version || version === 'sys' || excluded.has(id) || seen.has(id)) continue
         seen.add(id)
         out.push({ id, version, name: String(dep.Id ?? dep.name ?? dep.scope ?? id) })
     }
@@ -141,18 +155,24 @@ const trackerOf = (result: Record<string, any> | null): string => {
  * and binds the returned execution tracker to every row. When the launch
  * fails the queued rows are marked failed so the log tells the truth.
  *
- * mode 'align' (experimental): no dependency list is sent; the server builds
- * a one-package batch tagged gc_id:<suite> for an already-installed member.
+ * mode 'align' (experimental): alignAppId is the chosen not-installed suite
+ * member; the server re-validates it and builds a batch tagged gc_id:<suite>
+ * with the missing dependencies first and that app as the parent package.
  */
 export async function launchSuiteInstall(
     suiteId: string,
     dependencies: SuiteDependency[],
     mode: SuiteBatchMode = 'update',
+    alignAppId = '',
 ): Promise<SuiteLaunch> {
+    if (mode === 'align' && !SYS_ID.test(alignAppId)) {
+        throw new Error('Choose the suite member application to install for Align suite.')
+    }
     const batch = await createSuiteBatch(
         suiteId,
-        mode === 'align' ? [] : dependencies.map(({ id, version }) => ({ id, version })),
+        dependencies.map(({ id, version }) => ({ id, version })),
         mode,
+        mode === 'align' ? alignAppId : '',
     )
     if (!batch.sessionId || !batch.payload || !batch.rows?.length) {
         throw new Error(batch.error || 'The suite batch could not be created.')

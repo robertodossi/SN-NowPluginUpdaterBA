@@ -36,6 +36,8 @@ type RunState = {
     suiteVersion: string
     /** Align runs: did the platform register the target suite as installed? */
     registered: boolean | null
+    /** Align runs: appId of the chosen not-installed member (the anchor row). */
+    alignAppId: string
 }
 
 const IDLE: RunState = {
@@ -47,6 +49,7 @@ const IDLE: RunState = {
     suiteName: '',
     suiteVersion: '',
     registered: null,
+    alignAppId: '',
 }
 
 const STATE_META: Record<SuiteMemberState, { label: string; color: 'info' | 'positive' | 'warning' | 'critical' | 'gray' }> = {
@@ -154,7 +157,9 @@ export default function SuitePanel({
                             checkError = messageOf(caught)
                         }
                         if (!mounted.current) return
-                        const rowMessage = status.rows?.[0]?.message || ''
+                        const anchorRow =
+                            status.rows?.find((row) => row.appId === run.alignAppId) ?? status.rows?.[0]
+                        const rowMessage = anchorRow?.message || ''
                         setRun((previous) => ({
                             ...previous,
                             phase: 'done',
@@ -191,13 +196,18 @@ export default function SuitePanel({
         }
     }, [run.phase, run.sessionId])
 
-    const startSuite = async (dependencies: SuiteDependency[]) => {
+    const startSuite = async (dependencies: SuiteDependency[], alignAppId: string) => {
         if (!plan || active) return
         const mode: SuiteBatchMode = plan.alignOnly ? 'align' : 'update'
-        const target = { mode, suiteName: plan.suite.name, suiteVersion: plan.suite.version }
+        const target = {
+            mode,
+            suiteName: plan.suite.name,
+            suiteVersion: plan.suite.version,
+            alignAppId: mode === 'align' ? alignAppId : '',
+        }
         setRun({ ...IDLE, ...target, phase: 'starting' })
         try {
-            const launch = await launchSuiteInstall(plan.suite.sysId, mode === 'align' ? [] : dependencies, mode)
+            const launch = await launchSuiteInstall(plan.suite.sysId, dependencies, mode, target.alignAppId)
             if (!mounted.current) return
             setConfirmOpen(false)
             const skipped = launch.batch.skipped?.length ?? 0
@@ -330,7 +340,7 @@ export default function SuitePanel({
                             tooltipContent={
                                 blockedBy ||
                                 (plan?.alignOnly
-                                    ? 'Experimental: run a batch tagged with this suite so the platform can register it as installed.'
+                                    ? 'Experimental: install one not-yet-installed member app in a batch tagged with this suite so the platform can register it as installed.'
                                     : 'Update the installed member applications to this suite version.')
                             }
                             onClicked={() => setConfirmOpen(true)}
@@ -354,11 +364,11 @@ export default function SuitePanel({
                             {plan.blockReason && !blockedBy.startsWith('Wait') ? (
                                 <Alert status="info" content={plan.blockReason} />
                             ) : null}
-                            {plan.alignOnly && plan.alignApp ? (
+                            {plan.alignOnly && plan.alignCandidates?.length ? (
                                 <Alert
                                     status="info"
-                                    header="Suite version not registered (experimental Align suite)"
-                                    content={`All installed member apps already match or exceed ${plan.suite.version}. The suite still shows ${plan.installedVersion || 'an older version'} because the apps were updated individually. Align suite runs a batch tagged with this suite (one app, already at its version) so the platform can register ${plan.suite.version} as installed. Experimental \u2014 try it on a test instance first.`}
+                                    header="Suite version not registered"
+                                    content={`All installed member apps already match or exceed ${plan.suite.version}. The suite still shows ${plan.installedVersion || 'an older version'} because the apps were updated individually. Align suite installs ONE member app of the suite that is not installed yet, tagged with suite ${plan.suite.version}, so the platform can register it. Experimental \u2014 try it on a test instance first.`}
                                 />
                             ) : null}
                             {shownRows.length ? (
