@@ -38,16 +38,21 @@ const timedOut = (method: string, timeoutMs: number) =>
     )
 
 async function viaFetch(method: string, params: AjaxParams, timeoutMs: number): Promise<string> {
+    const body = new URLSearchParams({
+        sysparm_processor: PROCESSOR,
+        sysparm_scope: SCOPE,
+        sysparm_name: method,
+    })
+    Object.keys(params).forEach((key) => body.set(`sysparm_${key}`, params[key]))
+    return postXmlHttp(method, body, timeoutMs)
+}
+
+/** POSTs a prepared body to /xmlhttp.do and returns the `answer` attribute. */
+async function postXmlHttp(method: string, body: URLSearchParams, timeoutMs: number): Promise<string> {
     const controller = new AbortController()
     const timer = window.setTimeout(() => controller.abort(), timeoutMs)
     try {
         const token = window.g_ck ?? ''
-        const body = new URLSearchParams({
-            sysparm_processor: PROCESSOR,
-            sysparm_scope: SCOPE,
-            sysparm_name: method,
-        })
-        Object.keys(params).forEach((key) => body.set(`sysparm_${key}`, params[key]))
         if (token) body.set('sysparm_ck', token)
 
         const response = await fetch('/xmlhttp.do', {

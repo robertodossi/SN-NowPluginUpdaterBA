@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { Button } from '@servicenow/react-components/Button'
 import { Alert } from '@servicenow/react-components/Alert'
 import { TextLink } from '@servicenow/react-components/TextLink'
@@ -9,6 +9,9 @@ import { ErrorNotice, LoadingPanel } from '../Feedback'
 import { DefinitionGrid, SectionHeading } from '../Bits'
 import { formatUtc } from '../../utils/format'
 import KpiCards from './KpiCards'
+import { runStoreSync } from '../../services/store-sync'
+
+type SyncState = { phase: 'idle' | 'running' | 'done' | 'error'; percent: number; message: string }
 
 export default function HomeView({
     onStartWizard,
@@ -20,6 +23,39 @@ export default function HomeView({
     const home = useAsync(getHomeData)
     const [jumpError, setJumpError] = useState('')
     const [jumping, setJumping] = useState(false)
+    const [sync, setSync] = useState<SyncState>({ phase: 'idle', percent: 0, message: '' })
+    const mounted = useRef(true)
+
+    useEffect(() => {
+        mounted.current = true
+        return () => {
+            mounted.current = false
+        }
+    }, [])
+
+    const syncStore = async () => {
+        if (sync.phase === 'running') return
+        setSync({ phase: 'running', percent: 0, message: '' })
+        try {
+            await runStoreSync({
+                onProgress: (percent) => {
+                    if (mounted.current) setSync((previous) => ({ ...previous, percent }))
+                },
+                isAborted: () => !mounted.current,
+            })
+            if (!mounted.current) return
+            setSync({
+                phase: 'done',
+                percent: 100,
+                message: 'Store sync complete. The list of available updates has been refreshed.',
+            })
+            home.reload()
+        } catch (caught) {
+            if (!mounted.current) return
+            setSync({ phase: 'error', percent: 0, message: messageOf(caught) })
+            home.reload()
+        }
+    }
 
     const openRunningBatch = async () => {
         if (jumping) return
@@ -57,6 +93,17 @@ export default function HomeView({
                     <>
                         <Button label="Start wizard" variant="primary" onClicked={onStartWizard} />
                         <Button
+                            label={sync.phase === 'running' ? 'Syncing Store\u2026' : 'Sync with Store'}
+                            variant="secondary"
+                            disabled={sync.phase === 'running' || installing > 0}
+                            tooltipContent={
+                                installing > 0
+                                    ? 'Wait for the running installs to finish before syncing with the Store.'
+                                    : 'Refresh available versions from the ServiceNow Store (same as Sync in Application Manager).'
+                            }
+                            onClicked={syncStore}
+                        />
+                        <Button
                             label="Refresh"
                             variant="secondary"
                             disabled={home.loading}
@@ -84,6 +131,17 @@ export default function HomeView({
                 />
             ) : null}
             {jumpError ? <Alert status="warning" content={jumpError} /> : null}
+            {sync.phase === 'running' ? (
+                <Alert
+                    status="info"
+                    header="Syncing with the Store"
+                    content={`Store sync in progress (${sync.percent}%). This usually takes a few minutes \u2014 keep this page open.`}
+                />
+            ) : null}
+            {sync.phase === 'done' ? <Alert status="positive" content={sync.message} /> : null}
+            {sync.phase === 'error' ? (
+                <ErrorNotice header="Store sync failed" message={sync.message} onRetry={syncStore} />
+            ) : null}
 
             <section className="npu-banner" aria-label="Instance details">
                 <DefinitionGrid
@@ -109,8 +167,8 @@ export default function HomeView({
             />
 
             <p className="npu-muted">
-                This console does not sync with the Store. To refresh what the instance knows about available
-                versions, use the native{' '}
+                Use Sync with Store to refresh what the instance knows about available versions. The same sync is
+                also available in the native{' '}
                 <TextLink
                     label="Application Manager"
                     href="/now/nav/ui/classic/params/target/%24addonstore.do"

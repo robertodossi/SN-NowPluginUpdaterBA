@@ -141,9 +141,29 @@ declare global {
                         table: 'sys_module'
                         id: '2f24f8762e2c46f8b401f2e0af8ba111'
                     }
+                    xscope_create_sys_remote_update_set: {
+                        table: 'sys_scope_privilege'
+                        id: 'a4f85c050f2541d8b238f3f589bf0a57'
+                        deleted: true
+                    }
+                    xscope_create_sys_update_xml: {
+                        table: 'sys_scope_privilege'
+                        id: '9f48e0469399479c8395a614671c696d'
+                        deleted: true
+                    }
+                    xscope_delete_sys_remote_update_set: {
+                        table: 'sys_scope_privilege'
+                        id: 'e2aa1d574b3845f4b66b916826a905ca'
+                        deleted: true
+                    }
                     xscope_execute_sn_appclient_appupgrader: {
                         table: 'sys_scope_privilege'
                         id: '77287ddf4d4a4242a8c15488a440fad3'
+                    }
+                    xscope_read_sys_app: {
+                        table: 'sys_scope_privilege'
+                        id: 'c12590250542468d8b028067200edca0'
+                        deleted: true
                     }
                     xscope_read_sys_app_version: {
                         table: 'sys_scope_privilege'
@@ -165,6 +185,16 @@ declare global {
                         id: '66fd2648d290425a8938dbf3044a02f4'
                         deleted: true
                     }
+                    xscope_read_sys_remote_update_set: {
+                        table: 'sys_scope_privilege'
+                        id: 'a4a37404ac144eee876511593405f3b6'
+                        deleted: true
+                    }
+                    xscope_read_sys_scope: {
+                        table: 'sys_scope_privilege'
+                        id: '3ad5c6116b154f5286c51ac5d8ad8268'
+                        deleted: true
+                    }
                     xscope_read_sys_store_app: {
                         table: 'sys_scope_privilege'
                         id: '2712c996f3d140689e2f82e3197ea111'
@@ -178,6 +208,16 @@ declare global {
                     xscope_read_sys_suite_config_app_version_m2m: {
                         table: 'sys_scope_privilege'
                         id: '6d7d9c7592064fb9a85e33d25fe82a83'
+                        deleted: true
+                    }
+                    xscope_read_sys_update_set: {
+                        table: 'sys_scope_privilege'
+                        id: 'f1ebca2864fc48d4832e9b44027344c1'
+                        deleted: true
+                    }
+                    xscope_read_sys_update_xml: {
+                        table: 'sys_scope_privilege'
+                        id: '90970074ce944a3f96ae9d143a3885ea'
                         deleted: true
                     }
                     xscope_read_sys_upgrade_history: {
