@@ -233,11 +233,12 @@ export default function MonitorView({ initialSessionId }: { initialSessionId: st
                 headerLabel="Cancel the queued installs?"
                 content={`${queued} row${queued === 1 ? '' : 's'} that have not started yet will be marked cancelled. Installs already running are not affected and cannot be stopped from here.`}
                 footerActions={[
-                    { label: 'Keep them queued', variant: 'secondary', clickActionType: 'npu-keep' },
-                    { label: 'Cancel queued', variant: 'primary-negative', clickActionType: 'npu-cancel' },
+                    // No clickActionType: it would replace NOW_MODAL#FOOTER_ACTION_CLICKED.
+                    { label: 'Keep them queued', variant: 'secondary' },
+                    { label: 'Cancel queued', variant: 'primary-negative' },
                 ]}
                 onFooterActionClicked={(event) => {
-                    if (event.detail?.payload?.action?.clickActionType === 'npu-cancel') void runCancel()
+                    if (event.detail?.payload?.action?.variant === 'primary-negative') void runCancel()
                     else setConfirmCancel(false)
                 }}
                 onOpenedSet={() => setConfirmCancel(false)}

@@ -69,16 +69,18 @@ export default function ConfirmLaunchModal({
             size="md"
             headerLabel={`Install ${apps.length} update${apps.length === 1 ? '' : 's'} on ${instanceName || 'this instance'}?`}
             footerActions={[
-                { label: 'Cancel', variant: 'secondary', clickActionType: 'npu-cancel' },
+                // No clickActionType: now-modal dispatches a custom clickActionType
+                // INSTEAD of NOW_MODAL#FOOTER_ACTION_CLICKED, so onFooterActionClicked
+                // would never fire. Buttons are told apart by their variant.
+                { label: 'Cancel', variant: 'secondary' },
                 {
                     label: busy ? 'Starting\u2026' : `Install ${apps.length}`,
                     variant: 'primary-negative',
                     disabled: busy || loading,
-                    clickActionType: 'npu-confirm',
                 },
             ]}
             onFooterActionClicked={(event) => {
-                if (event.detail?.payload?.action?.clickActionType === 'npu-confirm') onConfirm()
+                if (event.detail?.payload?.action?.variant === 'primary-negative') onConfirm()
                 else onCancel()
             }}
             onOpenedSet={onCancel}

@@ -5,9 +5,25 @@ declare global {
         namespace Internal {
             interface Keys extends KeysRegistry {
                 explicit: {
+                    '7192b2b0c3891f505ebcb16bb00131c6': {
+                        table: 'sys_scope_privilege'
+                        id: '7192b2b0c3891f505ebcb16bb00131c6'
+                    }
+                    '799232b0c3891f505ebcb16bb0013170': {
+                        table: 'sys_scope_privilege'
+                        id: '799232b0c3891f505ebcb16bb0013170'
+                    }
                     '7d2da6f0c3c51f505ebcb16bb00131b3': {
                         table: 'sys_scope_privilege'
                         id: '7d2da6f0c3c51f505ebcb16bb00131b3'
+                    }
+                    '89e37af0c3491f505ebcb16bb00131b8': {
+                        table: 'sys_scope_privilege'
+                        id: '89e37af0c3491f505ebcb16bb00131b8'
+                    }
+                    '8fe37a3cc3891f505ebcb16bb0013164': {
+                        table: 'sys_scope_privilege'
+                        id: '8fe37a3cc3891f505ebcb16bb0013164'
                     }
                     '965ea2bcc3c51f505ebcb16bb00131df': {
                         table: 'sys_scope_privilege'
@@ -24,6 +40,10 @@ declare global {
                     a65ea2bcc3c51f505ebcb16bb00131fe: {
                         table: 'sys_scope_privilege'
                         id: 'a65ea2bcc3c51f505ebcb16bb00131fe'
+                    }
+                    bd9232b0c3891f505ebcb16bb0013178: {
+                        table: 'sys_scope_privilege'
+                        id: 'bd9232b0c3891f505ebcb16bb0013178'
                     }
                     bom_json: {
                         table: 'sys_module'
