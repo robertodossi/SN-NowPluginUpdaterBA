@@ -19,6 +19,8 @@ export interface UpdatableApp {
     current: string
     latest: string
     category?: string
+    /** Target version (or installed record) ships demo data — computed server-side. */
+    hasDemoData?: boolean
 }
 
 /** Live-worker entries arrive with `appId: ''` and only a name. */
@@ -64,6 +66,8 @@ export interface BatchRow {
     scope: string
     current: string
     target: string
+    /** Returned by createBatch: the app ships demo data for its target version. */
+    hasDemoData?: boolean
 }
 
 export interface CreateBatchResult {
@@ -128,6 +132,14 @@ export const getActiveBatch = () => callJson<{ sessionId?: string }>('getActiveB
 
 export const attachWorker = (rowId: string, progressId: string) =>
     callJson<{ ok?: boolean; error?: string }>('attachWorker', { rowId, progressId }, READ_TIMEOUT)
+
+/** Server-side install via sn_appclient.AppUpgrader (used when demo data is requested). */
+export const startInstall = (rowId: string, loadDemoData: boolean) =>
+    callJson<{ ok?: boolean; progressId?: string; demoData?: boolean; error?: string }>(
+        'startInstall',
+        { rowId, loadDemoData: loadDemoData ? 'true' : 'false' },
+        WRITE_TIMEOUT,
+    )
 
 export const failRow = (rowId: string, message: string) =>
     callJson<{ ok?: boolean; error?: string }>('failRow', { rowId, message }, READ_TIMEOUT)

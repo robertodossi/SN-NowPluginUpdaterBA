@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { Button } from '@servicenow/react-components/Button'
 import { Alert } from '@servicenow/react-components/Alert'
+import { Toggle } from '@servicenow/react-components/Toggle'
 import {
     getHomeData,
     getUpdatableApps,
@@ -30,6 +31,8 @@ export default function WizardView({
     const [step, setStep] = useState<StepKey>('discover')
     const [sort, setSort] = useState<SortState>({ key: 'name', direction: 'asc' })
     const [confirmOpen, setConfirmOpen] = useState(false)
+    /** One global demo-data switch for the whole batch; persists across wizard steps. */
+    const [loadDemoData, setLoadDemoData] = useState(false)
     const [impact, setImpact] = useState<Record<string, Dependency[]>>({})
     const [impactNote, setImpactNote] = useState('Working out which other applications are affected\u2026')
 
@@ -96,12 +99,21 @@ export default function WizardView({
         [apps, selection],
     )
 
+    const demoCapable = useMemo(() => apps.filter((app) => app.hasDemoData).length, [apps])
+    const selectedDemoCapable = useMemo(
+        () => selectedApps.filter((app) => app.hasDemoData).length,
+        [selectedApps],
+    )
+
     const confirmLaunch = useCallback(() => {
         if (busy) return
         setConfirmOpen(false)
         setStep('launch')
-        launch.start(selectedApps.map((app) => app.sysId))
-    }, [busy, launch, selectedApps])
+        launch.start(
+            selectedApps.map((app) => app.sysId),
+            loadDemoData,
+        )
+    }, [busy, launch, selectedApps, loadDemoData])
 
     const startOver = useCallback(() => {
         launch.reset()
@@ -129,6 +141,59 @@ export default function WizardView({
                     />
                 }
             />
+            {step !== 'launch' ? (
+                <div className="npu-toolbar" role="toolbar" aria-label="Wizard actions">
+                    <div className="npu-toolbar__group">
+                        <span className="npu-btn3d">
+                            <Button
+                                label="Back"
+                                variant="secondary"
+                                disabled={step === 'discover'}
+                                onClicked={() => setStep('discover')}
+                            />
+                        </span>
+                        {step === 'discover' ? (
+                            <span className="npu-btn3d">
+                                <Button
+                                    label="Choose applications"
+                                    variant="primary"
+                                    disabled={!apps.length || busy}
+                                    onClicked={() => setStep('select')}
+                                />
+                            </span>
+                        ) : (
+                            <span className="npu-btn3d">
+                                <Button
+                                    label={
+                                        selection.size
+                                            ? `Review and install ${selection.size}`
+                                            : 'Review and install'
+                                    }
+                                    variant="primary"
+                                    disabled={busy || selection.size === 0}
+                                    onClicked={() => setConfirmOpen(true)}
+                                />
+                            </span>
+                        )}
+                    </div>
+                    <div className="npu-toolbar__group npu-toolbar__group--option">
+                        <Toggle
+                            label="Load demo data (where available)"
+                            labelPosition="end"
+                            checked={loadDemoData}
+                            disabled={busy}
+                            configAria={{ switch: { 'aria-describedby': 'npu-demo-data-help' } }}
+                            onCheckedSet={(event) => setLoadDemoData(Boolean(event.detail?.payload?.value))}
+                        />
+                        <p id="npu-demo-data-help" className="npu-muted npu-toolbar__help">
+                            {step === 'select'
+                                ? `Applies to the whole batch. Only apps that ship demo data get it (${selectedDemoCapable} of ${selection.size} selected; ${demoCapable} available overall). Adds sample records.`
+                                : `Applies to the whole batch. Only apps that ship demo data get it (${demoCapable} of ${apps.length} available). Adds sample records.`}
+                        </p>
+                    </div>
+                </div>
+            ) : null}
+
             <Stepper current={step} />
 
             {appsState.data?.error ? (
@@ -170,41 +235,12 @@ export default function WizardView({
                 <LaunchStep launch={launch} onOpenMonitor={onOpenMonitor} onStartOver={startOver} />
             ) : null}
 
-            {step !== 'launch' ? (
-                <div className="npu-row npu-row--between">
-                    <Button
-                        label="Back"
-                        variant="secondary"
-                        disabled={step === 'discover'}
-                        onClicked={() => setStep('discover')}
-                    />
-                    {step === 'discover' ? (
-                        <Button
-                            label="Choose applications"
-                            variant="primary"
-                            disabled={!apps.length || busy}
-                            onClicked={() => setStep('select')}
-                        />
-                    ) : (
-                        <Button
-                            label={
-                                selection.size
-                                    ? `Review and install ${selection.size}`
-                                    : 'Review and install'
-                            }
-                            variant="primary"
-                            disabled={busy || selection.size === 0}
-                            onClicked={() => setConfirmOpen(true)}
-                        />
-                    )}
-                </div>
-            ) : null}
-
             <ConfirmLaunchModal
                 opened={confirmOpen}
                 instanceName={instanceName}
                 apps={selectedApps}
                 busy={busy}
+                loadDemoData={loadDemoData}
                 onCancel={() => setConfirmOpen(false)}
                 onConfirm={confirmLaunch}
             />

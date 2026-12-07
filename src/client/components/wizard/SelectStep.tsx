@@ -187,6 +187,17 @@ export default function SelectStep({
                                             </td>
                                             <th scope="row" style={{ fontWeight: 400 }}>
                                                 {app.name}
+                                                {app.hasDemoData ? (
+                                                    <>
+                                                        {' '}
+                                                        <span
+                                                            className="npu-badge npu-badge--demo"
+                                                            title="This version ships demo data"
+                                                        >
+                                                            Demo data
+                                                        </span>
+                                                    </>
+                                                ) : null}
                                             </th>
                                             <td>
                                                 <code>{app.scope}</code>

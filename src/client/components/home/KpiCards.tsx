@@ -63,7 +63,7 @@ export default function KpiCards({
     return (
         <ul className="npu-kpis">
             {kpis.map((kpi) => (
-                <li key={kpi.key}>
+                <li key={kpi.key} className={`npu-kpi-card npu-kpi--${kpi.key}`}>
                     <Card
                         size="md"
                         interaction={kpi.onOpen ? 'click' : 'none'}

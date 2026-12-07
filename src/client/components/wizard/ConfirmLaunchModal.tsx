@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react'
 import { Modal } from '@servicenow/react-components/Modal'
 import { Alert } from '@servicenow/react-components/Alert'
 import { Loader } from '@servicenow/react-components/Loader'
+import { Button } from '@servicenow/react-components/Button'
 import { getUpdateImpact, type UpdatableApp, type UpdateImpact } from '../../services/api'
 import { messageOf } from '../../services/ajax'
 
@@ -10,12 +11,16 @@ import { messageOf } from '../../services/ajax'
  * separately reports the deduplicated count of extra apps that will be updated
  * as a consequence. If the impact computation is partial or errored, that is
  * said out loud rather than implying there are no extra apps.
+ *
+ * The demo-data choice is made once in the wizard toolbar; this modal only
+ * displays it. Cancel / Install live at the TOP of the body (no footerActions).
  */
 export default function ConfirmLaunchModal({
     opened,
     instanceName,
     apps,
     busy,
+    loadDemoData,
     onCancel,
     onConfirm,
 }: {
@@ -23,6 +28,7 @@ export default function ConfirmLaunchModal({
     instanceName: string
     apps: UpdatableApp[]
     busy: boolean
+    loadDemoData: boolean
     onCancel: () => void
     onConfirm: () => void
 }) {
@@ -62,43 +68,57 @@ export default function ConfirmLaunchModal({
         ).values(),
     )
     const unreliable = Boolean(impactError) || Boolean(impact?.partial) || Boolean(impact?.errors?.length)
+    const withDemo = apps.filter((app) => app.hasDemoData).length
+    const demoSummary = loadDemoData
+        ? `Demo data: will be loaded for ${withDemo} of ${apps.length} selected app${apps.length === 1 ? '' : 's'} that ship demo data.`
+        : 'Demo data: not loaded.'
 
     return (
         <Modal
             opened={opened}
             size="md"
             headerLabel={`Install ${apps.length} update${apps.length === 1 ? '' : 's'} on ${instanceName || 'this instance'}?`}
-            footerActions={[
-                // No clickActionType: now-modal dispatches a custom clickActionType
-                // INSTEAD of NOW_MODAL#FOOTER_ACTION_CLICKED, so onFooterActionClicked
-                // would never fire. Buttons are told apart by their variant.
-                { label: 'Cancel', variant: 'secondary' },
-                {
-                    label: busy ? 'Starting\u2026' : `Install ${apps.length}`,
-                    variant: 'primary-negative',
-                    disabled: busy || loading,
-                },
-            ]}
-            onFooterActionClicked={(event) => {
-                if (event.detail?.payload?.action?.variant === 'primary-negative') onConfirm()
-                else onCancel()
-            }}
             onOpenedSet={onCancel}
         >
             <div className="npu-stack npu-stack--tight">
+                <div className="npu-modal-actions" role="group" aria-label="Confirm or cancel the install">
+                    <span className="npu-btn3d">
+                        <Button label="Cancel" variant="secondary" onClicked={onCancel} />
+                    </span>
+                    <span className="npu-btn3d">
+                        <Button
+                            label={busy ? 'Starting\u2026' : `Install ${apps.length}`}
+                            variant="primary-negative"
+                            disabled={busy || loading}
+                            onClicked={onConfirm}
+                        />
+                    </span>
+                </div>
+
                 <Alert
                     status="warning"
                     header="This cannot be undone"
                     content={`Applications on ${instanceName || 'this instance'} will be upgraded in place. There is no rollback from this console — restoring a previous version requires reinstalling it from the Application Manager.`}
                 />
 
-                <h3 style={{ margin: 0, fontSize: '1rem' }}>
-                    {`Selected applications (${apps.length})`}
-                </h3>
+                <p className="npu-demo-summary">
+                    <span className={`npu-badge ${loadDemoData ? 'npu-badge--demo' : 'npu-badge--neutral'}`}>
+                        {loadDemoData ? 'Demo data on' : 'Demo data off'}
+                    </span>{' '}
+                    {demoSummary}
+                </p>
+
+                <h3 style={{ margin: 0, fontSize: '1rem' }}>{`Selected applications (${apps.length})`}</h3>
                 <ul className="npu-deplist" style={{ maxHeight: '12rem', overflowY: 'auto' }}>
                     {apps.map((app) => (
                         <li key={app.sysId}>
                             {app.name} <code>{app.scope}</code> {`${app.current || '?'} to ${app.latest || '?'}`}
+                            {app.hasDemoData ? (
+                                <>
+                                    {' '}
+                                    <span className="npu-badge npu-badge--demo">Demo data</span>
+                                </>
+                            ) : null}
                         </li>
                     ))}
                 </ul>

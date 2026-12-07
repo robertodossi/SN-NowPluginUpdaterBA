@@ -21,7 +21,9 @@ export interface LaunchController {
     skipped: NonNullable<CreateBatchResult['skipped']>
     error: string
     fatal: string
-    start: (appIds: string[]) => void
+    /** Demo data was requested for the current launch. */
+    loadDemoData: boolean
+    start: (appIds: string[], loadDemoData?: boolean) => void
     reset: () => void
 }
 
@@ -38,6 +40,7 @@ export function useLaunchController(): LaunchController {
     const [skipped, setSkipped] = useState<NonNullable<CreateBatchResult['skipped']>>([])
     const [error, setError] = useState('')
     const [fatal, setFatal] = useState('')
+    const [loadDemoData, setLoadDemoData] = useState(false)
 
     const unmounted = useRef(false)
     const inFlight = useRef(false)
@@ -67,9 +70,10 @@ export function useLaunchController(): LaunchController {
     }, [])
 
     const start = useCallback(
-        (appIds: string[]) => {
+        (appIds: string[], withDemoData = false) => {
             if (inFlight.current || !appIds.length) return
             inFlight.current = true
+            setLoadDemoData(withDemoData)
             setPreparing(true)
             setError('')
             setFatal('')
@@ -93,11 +97,15 @@ export function useLaunchController(): LaunchController {
                     setPreparing(false)
                     if (!batchRows.length) return
                     setRunning(true)
-                    await launchBatch(batchRows, {
-                        onRowState: patchRow,
-                        onFatal: (message) => setFatal(message),
-                        isAborted: () => unmounted.current,
-                    })
+                    await launchBatch(
+                        batchRows,
+                        {
+                            onRowState: patchRow,
+                            onFatal: (message) => setFatal(message),
+                            isAborted: () => unmounted.current,
+                        },
+                        { loadDemoData: withDemoData },
+                    )
                 } catch (caught) {
                     setError(messageOf(caught))
                 } finally {
@@ -119,7 +127,8 @@ export function useLaunchController(): LaunchController {
         setSessionId('')
         setError('')
         setFatal('')
+        setLoadDemoData(false)
     }, [])
 
-    return { preparing, running, sessionId, rows, skipped, error, fatal, start, reset }
+    return { preparing, running, sessionId, rows, skipped, error, fatal, loadDemoData, start, reset }
 }

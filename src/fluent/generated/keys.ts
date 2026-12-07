@@ -5,6 +5,18 @@ declare global {
         namespace Internal {
             interface Keys extends KeysRegistry {
                 explicit: {
+                    '255bfe34c30d1f505ebcb16bb001317a': {
+                        table: 'sys_scope_privilege'
+                        id: '255bfe34c30d1f505ebcb16bb001317a'
+                    }
+                    '355b7270c3cd1f505ebcb16bb00131bd': {
+                        table: 'sys_scope_privilege'
+                        id: '355b7270c3cd1f505ebcb16bb00131bd'
+                    }
+                    '655b7270c3cd1f505ebcb16bb00131b4': {
+                        table: 'sys_scope_privilege'
+                        id: '655b7270c3cd1f505ebcb16bb00131b4'
+                    }
                     '7192b2b0c3891f505ebcb16bb00131c6': {
                         table: 'sys_scope_privilege'
                         id: '7192b2b0c3891f505ebcb16bb00131c6'
@@ -41,6 +53,10 @@ declare global {
                         table: 'sys_scope_privilege'
                         id: 'a65ea2bcc3c51f505ebcb16bb00131fe'
                     }
+                    'app.css': {
+                        table: 'sys_ux_theme_asset'
+                        id: '5feb022a430244c69c3d6c27b450b43f'
+                    }
                     bd9232b0c3891f505ebcb16bb0013178: {
                         table: 'sys_scope_privilege'
                         id: 'bd9232b0c3891f505ebcb16bb0013178'
@@ -48,6 +64,18 @@ declare global {
                     bom_json: {
                         table: 'sys_module'
                         id: '30a67c1b53304e4281ad5bd75983a51c'
+                    }
+                    d5ceb6b4c3815f505ebcb16bb0013137: {
+                        table: 'sys_scope_privilege'
+                        id: 'd5ceb6b4c3815f505ebcb16bb0013137'
+                    }
+                    e35b7e70c3cd1f505ebcb16bb0013173: {
+                        table: 'sys_scope_privilege'
+                        id: 'e35b7e70c3cd1f505ebcb16bb0013173'
+                    }
+                    e55b7270c3cd1f505ebcb16bb001317d: {
+                        table: 'sys_scope_privilege'
+                        id: 'e55b7270c3cd1f505ebcb16bb001317d'
                     }
                     install_log_create_acl: {
                         table: 'sys_security_acl'
@@ -100,6 +128,10 @@ declare global {
                     'src_server_script-includes_plugin-updater-ajax_js': {
                         table: 'sys_module'
                         id: '2f24f8762e2c46f8b401f2e0af8ba111'
+                    }
+                    xscope_execute_sn_appclient_appupgrader: {
+                        table: 'sys_scope_privilege'
+                        id: '77287ddf4d4a4242a8c15488a440fad3'
                     }
                     xscope_read_sys_app_version: {
                         table: 'sys_scope_privilege'

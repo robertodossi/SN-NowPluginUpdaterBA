@@ -210,7 +210,15 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
                 continue
             }
             busy[id] = true
-            out.rows.push({ rowId: rowId, appId: id, name: name, scope: scope, current: current, target: target })
+            out.rows.push({
+                rowId: rowId,
+                appId: id,
+                name: name,
+                scope: scope,
+                current: current,
+                target: target,
+                hasDemoData: this._appHasDemoData(app, target),
+            })
         }
 
         out.sessionId = out.rows.length ? sessionId : ''
@@ -339,6 +347,81 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         if (!gr.getValue('u_started_at')) gr.setValue('u_started_at', this._nowString())
         gr.update()
         return JSON.stringify({ ok: true })
+    },
+
+    /**
+     * Start the install of one queued row server-side through the same public
+     * API the native Application Manager uses (sn_appclient.AppUpgrader), so
+     * demo data can be requested. App id and target version always come from
+     * the install-log row, never from the client. On success the tracker id is
+     * bound to the row exactly like attachWorker() does.
+     */
+    startInstall: function () {
+        var denied = this._guard('startInstall')
+        if (denied) return denied
+
+        var rowId = this._sysId(this._param('rowId'))
+        var loadDemoData = this._param('loadDemoData') === 'true'
+        if (!rowId) return JSON.stringify({ ok: false, error: 'A valid rowId is required.' })
+
+        var gr = new GlideRecord(this.LOG_TABLE)
+        if (!gr.get(rowId)) return JSON.stringify({ ok: false, error: 'Install log row not found.' })
+        var status = gr.getValue('u_status')
+        if (status !== 'queued') return JSON.stringify({ ok: false, error: 'Row is already ' + status + '.' })
+
+        var appId = this._sysId(gr.getValue('u_store_app_id'))
+        var version = String(gr.getValue('u_target_version') || '').trim()
+        if (!appId || !version)
+            return JSON.stringify({ ok: false, error: 'The install-log row has no application id or target version.' })
+
+        /* Defensive re-check: only request demo data when the target version
+           (or the installed record) actually ships it. Otherwise install
+           without it and say so on the row. */
+        var demoAvailable = false
+        if (loadDemoData) {
+            var storeApp = new GlideRecord(this.STORE_TABLE)
+            demoAvailable = storeApp.get(appId) ? this._appHasDemoData(storeApp, version) : false
+        }
+        var useDemoData = loadDemoData && demoAvailable
+        var demoNote = useDemoData
+            ? 'demo data: yes'
+            : loadDemoData
+              ? 'demo data: not available for this app - installed without it'
+              : 'demo data: no'
+
+        var trackerId = ''
+        try {
+            var result = new sn_appclient.AppUpgrader().installAndUpdateApps({
+                app_id: appId,
+                version: version,
+                load_demo_data: useDemoData ? 'true' : 'false',
+                isReinstall: 'false',
+                isInteractiveInstall: 'false',
+            })
+            if (typeof result === 'string') {
+                try {
+                    result = JSON.parse(result)
+                } catch (pe) {
+                    result = { trackerId: result }
+                }
+            }
+            trackerId = this._sysId(result && result.trackerId)
+        } catch (e) {
+            gs.error(this.LOG + 'startInstall ' + rowId + ': ' + e)
+            return JSON.stringify({ ok: false, error: 'The install could not be started: ' + e })
+        }
+        if (!trackerId)
+            return JSON.stringify({ ok: false, error: 'The platform did not return an install tracker id.' })
+
+        gr.setValue('u_progress_id', trackerId)
+        gr.setValue('u_status', 'installing')
+        if (!gr.getValue('u_started_at')) gr.setValue('u_started_at', this._nowString())
+        gr.setValue(
+            'u_error_message',
+            'Install started via Application Manager API (' + demoNote + ').'
+        )
+        gr.update()
+        return JSON.stringify({ ok: true, progressId: trackerId, demoData: useDemoData })
     },
 
     /** Mark a still-queued row failed (the client could not start the install). */
@@ -527,9 +610,62 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
                 current: current,
                 latest: latest,
                 category: this._category(gr.getValue('products')),
+                hasDemoData: this._storeHasDemo(gr.getValue('demo_data')),
             })
         }
+        /* One batched sys_app_version read for every target version. */
+        var targets = {}
+        for (var i = 0; i < apps.length; i++) targets[apps[i].sysId] = apps[i].latest
+        var shipped = this._versionsWithDemo(targets)
+        for (var j = 0; j < apps.length; j++) if (shipped[apps[j].sysId]) apps[j].hasDemoData = true
         return apps
+    },
+
+    /* ------------------------------------------------------------------ *
+     * Demo data availability
+     *
+     * An app ships demo data when the target sys_app_version row has
+     * demo_data=has_demo_data, or (fallback) the installed sys_store_app
+     * record says has_demo_data / demo_data_loaded.
+     * ------------------------------------------------------------------ */
+
+    _storeHasDemo: function (value) {
+        var v = String(value || '')
+        return v === 'has_demo_data' || v === 'demo_data_loaded'
+    },
+
+    /** { storeAppId: targetVersion } -> { storeAppId: true } for versions that ship demo data. */
+    _versionsWithDemo: function (targets) {
+        var out = {}
+        var ids = []
+        for (var id in targets) if (Object.prototype.hasOwnProperty.call(targets, id)) ids.push(id)
+        if (!ids.length) return out
+        try {
+            var av = new GlideRecord(this.APP_VERSION_TABLE)
+            av.addQuery('source_app_id', 'IN', ids.join(','))
+            av.addQuery('demo_data', 'has_demo_data')
+            av.setLimit(5000)
+            av.query()
+            while (av.next()) {
+                var sid = String(av.getValue('source_app_id') || '')
+                if (targets[sid] && String(av.getValue('version') || '') === String(targets[sid])) out[sid] = true
+            }
+        } catch (e) {
+            gs.warn(this.LOG + 'sys_app_version demo_data unreadable: ' + e)
+        }
+        return out
+    },
+
+    _appHasDemoData: function (app, version) {
+        try {
+            if (this._storeHasDemo(app.getValue('demo_data'))) return true
+            var targets = {}
+            targets[app.getUniqueValue()] = version || app.getValue('latest_version') || ''
+            return Boolean(this._versionsWithDemo(targets)[app.getUniqueValue()])
+        } catch (e) {
+            gs.warn(this.LOG + '_appHasDemoData: ' + e)
+            return false
+        }
     },
 
     _installedCount: function () {

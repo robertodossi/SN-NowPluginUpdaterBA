@@ -6,6 +6,21 @@ import type { LaunchController } from '../../hooks/useLaunchController'
 import { StatusPill, VersionDelta } from '../Bits'
 import { ErrorNotice, LoadingPanel } from '../Feedback'
 
+/** Sticky action bar rendered at the TOP of the launch step. */
+function LaunchToolbar({
+    children,
+    label = 'Launch actions',
+}: {
+    children: React.ReactNode
+    label?: string
+}) {
+    return (
+        <div className="npu-toolbar" role="toolbar" aria-label={label}>
+            <div className="npu-toolbar__group">{children}</div>
+        </div>
+    )
+}
+
 /** Live view of the strictly sequential install loop. */
 export default function LaunchStep({
     launch,
@@ -24,6 +39,7 @@ export default function LaunchStep({
         return totals
     }, [launch.rows])
 
+    const demoRows = useMemo(() => launch.rows.filter((entry) => entry.row.hasDemoData).length, [launch.rows])
     const launched = launch.rows.length - counts.queued
     const percent = launch.rows.length ? Math.round((launched / launch.rows.length) * 100) : 0
 
@@ -34,10 +50,12 @@ export default function LaunchStep({
     if (launch.error && !launch.rows.length) {
         return (
             <div className="npu-stack npu-stack--tight">
+                <LaunchToolbar>
+                    <span className="npu-btn3d">
+                        <Button label="Back to selection" variant="secondary" onClicked={onStartOver} />
+                    </span>
+                </LaunchToolbar>
                 <ErrorNotice message={launch.error} header="The batch could not be created" />
-                <div className="npu-row">
-                    <Button label="Back to selection" variant="secondary" onClicked={onStartOver} />
-                </div>
             </div>
         )
     }
@@ -45,20 +63,41 @@ export default function LaunchStep({
     if (!launch.rows.length) {
         return (
             <div className="npu-stack npu-stack--tight">
+                <LaunchToolbar>
+                    <span className="npu-btn3d">
+                        <Button label="Back to selection" variant="secondary" onClicked={onStartOver} />
+                    </span>
+                </LaunchToolbar>
                 <Alert
                     status="info"
                     header="Nothing to launch"
                     content="No installable rows came back from the server. Go back and pick at least one application."
                 />
-                <div className="npu-row">
-                    <Button label="Back to selection" variant="secondary" onClicked={onStartOver} />
-                </div>
             </div>
         )
     }
 
     return (
         <div className="npu-stack npu-stack--tight">
+            <LaunchToolbar>
+                <span className="npu-btn3d">
+                    <Button
+                        label="Open monitor"
+                        variant="primary"
+                        disabled={!launch.sessionId}
+                        onClicked={() => onOpenMonitor(launch.sessionId)}
+                    />
+                </span>
+                <span className="npu-btn3d">
+                    <Button
+                        label="Start another batch"
+                        variant="secondary"
+                        disabled={launch.running || launch.preparing}
+                        onClicked={onStartOver}
+                    />
+                </span>
+            </LaunchToolbar>
+
             <ProgressBar
                 label={`Enqueued ${launched} of ${launch.rows.length} installs`}
                 value={percent}
@@ -70,19 +109,20 @@ export default function LaunchStep({
                     ? `Launching installs one at a time \u2014 ${counts.installing} in flight, ${counts.queued} still queued, ${counts.failed} failed.`
                     : `Launch finished. ${launched} install${launched === 1 ? '' : 's'} were enqueued, ${counts.failed} failed, ${counts.queued} never launched.`}
             </p>
+            <p className="npu-muted">
+                {launch.loadDemoData
+                    ? `Demo data requested for this batch: ${demoRows} of ${launch.rows.length} application${launch.rows.length === 1 ? '' : 's'} ship demo data and are installed through the Application Manager API with demo data. The others use the standard install without demo data.`
+                    : 'Demo data was not requested — every application uses the standard install without demo data.'}
+            </p>
 
-            {launch.fatal ? (
-                <ErrorNotice message={launch.fatal} header="The launch was stopped" />
-            ) : null}
+            {launch.fatal ? <ErrorNotice message={launch.fatal} header="The launch was stopped" /> : null}
             {launch.error ? <ErrorNotice message={launch.error} header="Launch error" /> : null}
 
             {launch.skipped.length ? (
                 <Alert
                     status="info"
                     header={`${launch.skipped.length} application${launch.skipped.length === 1 ? '' : 's'} skipped by the server`}
-                    content={launch.skipped
-                        .map((entry) => `${entry.name}: ${entry.reason}`)
-                        .join(' \u00b7 ')}
+                    content={launch.skipped.map((entry) => `${entry.name}: ${entry.reason}`).join(' \u00b7 ')}
                 />
             ) : null}
 
@@ -102,6 +142,12 @@ export default function LaunchStep({
                             <tr key={entry.row.rowId}>
                                 <th scope="row" style={{ fontWeight: 400 }}>
                                     {entry.row.name}
+                                    {entry.row.hasDemoData ? (
+                                        <>
+                                            {' '}
+                                            <span className="npu-badge npu-badge--demo">Demo data</span>
+                                        </>
+                                    ) : null}
                                     <br />
                                     <code className="npu-muted">{entry.row.scope}</code>
                                 </th>
@@ -122,21 +168,6 @@ export default function LaunchStep({
                 Installs continue server-side once enqueued. You can close this page — the scheduled monitor
                 reconciles every row. Rows still marked queued were never enqueued.
             </p>
-
-            <div className="npu-row">
-                <Button
-                    label="Open monitor"
-                    variant="primary"
-                    disabled={!launch.sessionId}
-                    onClicked={() => onOpenMonitor(launch.sessionId)}
-                />
-                <Button
-                    label="Start another batch"
-                    variant="secondary"
-                    disabled={launch.running || launch.preparing}
-                    onClicked={onStartOver}
-                />
-            </div>
         </div>
     )
 }

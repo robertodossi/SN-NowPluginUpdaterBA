@@ -135,7 +135,7 @@ export default function MonitorView({ initialSessionId }: { initialSessionId: st
                 label="Batch monitor"
                 description="Progress of install batches recorded by this console."
                 actions={
-                    <>
+                    <div className="npu-toolbar__group npu-btn3d-group" role="toolbar" aria-label="Monitor actions">
                         <Button
                             label="Refresh"
                             variant="secondary"
@@ -148,7 +148,7 @@ export default function MonitorView({ initialSessionId }: { initialSessionId: st
                             disabled={cancelling || !sessionId || queued === 0}
                             onClicked={() => setConfirmCancel(true)}
                         />
-                    </>
+                    </div>
                 }
             />
 
@@ -231,18 +231,31 @@ export default function MonitorView({ initialSessionId }: { initialSessionId: st
                 opened={confirmCancel}
                 size="sm"
                 headerLabel="Cancel the queued installs?"
-                content={`${queued} row${queued === 1 ? '' : 's'} that have not started yet will be marked cancelled. Installs already running are not affected and cannot be stopped from here.`}
-                footerActions={[
-                    // No clickActionType: it would replace NOW_MODAL#FOOTER_ACTION_CLICKED.
-                    { label: 'Keep them queued', variant: 'secondary' },
-                    { label: 'Cancel queued', variant: 'primary-negative' },
-                ]}
-                onFooterActionClicked={(event) => {
-                    if (event.detail?.payload?.action?.variant === 'primary-negative') void runCancel()
-                    else setConfirmCancel(false)
-                }}
                 onOpenedSet={() => setConfirmCancel(false)}
-            />
+            >
+                <div className="npu-stack npu-stack--tight">
+                    <div className="npu-modal-actions" role="group" aria-label="Confirm or keep the queued installs">
+                        <span className="npu-btn3d">
+                            <Button
+                                label="Keep them queued"
+                                variant="secondary"
+                                onClicked={() => setConfirmCancel(false)}
+                            />
+                        </span>
+                        <span className="npu-btn3d">
+                            <Button
+                                label="Cancel queued"
+                                variant="primary-negative"
+                                disabled={cancelling}
+                                onClicked={() => void runCancel()}
+                            />
+                        </span>
+                    </div>
+                    <p style={{ margin: 0 }}>
+                        {`${queued} row${queued === 1 ? '' : 's'} that have not started yet will be marked cancelled. Installs already running are not affected and cannot be stopped from here.`}
+                    </p>
+                </div>
+            </Modal>
         </div>
     )
 }

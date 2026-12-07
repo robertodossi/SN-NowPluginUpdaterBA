@@ -57,7 +57,7 @@ export default function App() {
 
     return (
         <div className="npu-page">
-            <header className="npu-stack npu-stack--tight">
+            <header className="npu-hero npu-stack npu-stack--tight">
                 <Heading label="Now Plugin Updater" level={1} variant="header-primary" hasNoMargin />
                 <p className="npu-muted">
                     Discover available Store application updates, select them, install them in one batch and
