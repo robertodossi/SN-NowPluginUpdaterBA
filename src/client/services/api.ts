@@ -135,11 +135,32 @@ export const attachWorker = (rowId: string, progressId: string) =>
 
 /** Server-side install via sn_appclient.AppUpgrader (used when demo data is requested). */
 export const startInstall = (rowId: string, loadDemoData: boolean) =>
-    callJson<{ ok?: boolean; progressId?: string; demoData?: boolean; error?: string }>(
-        'startInstall',
-        { rowId, loadDemoData: loadDemoData ? 'true' : 'false' },
-        WRITE_TIMEOUT,
-    )
+    callJson<{
+        ok?: boolean
+        progressId?: string
+        demoData?: boolean
+        /** Another install holds the app-install mutex; the row was left queued. */
+        busy?: boolean
+        running?: number
+        error?: string
+    }>('startInstall', { rowId, loadDemoData: loadDemoData ? 'true' : 'false' }, WRITE_TIMEOUT)
+
+export interface InstallActivity {
+    /** Active install workers / trackers / our own launched rows. 0 = idle. */
+    running: number
+    idle?: boolean
+    rows?: number
+    summary?: string
+    workers?: { id: string; name: string; source: string }[]
+}
+
+/** Read-only: is any application install (incl. CICD) active on the instance? */
+export const getInstallActivity = (excludeRowId = '') =>
+    callJson<InstallActivity>('getInstallActivity', excludeRowId ? { rowId: excludeRowId } : {})
+
+/** Re-queue a row that failed only because of the install mutex ("Another update operation…"). */
+export const requeueConflictRow = (rowId: string) =>
+    callJson<{ ok?: boolean; error?: string }>('requeueConflictRow', { rowId }, READ_TIMEOUT)
 
 export const failRow = (rowId: string, message: string) =>
     callJson<{ ok?: boolean; error?: string }>('failRow', { rowId, message }, READ_TIMEOUT)

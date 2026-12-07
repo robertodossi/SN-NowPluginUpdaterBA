@@ -72,6 +72,13 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
     STALE_MS: 7200000 /* 2 hours */,
     GRACE_MS: 120000 /* version-vs-tracker race window */,
 
+    /* Install-activity detection (used to serialise the AppUpgrader path). */
+    ACTIVE_WORKER_STATES: 'starting,running',
+    ACTIVE_TRACKER_STATES: '0,1' /* 0 Pending, 1 Running */,
+    ACTIVITY_WINDOW_MS: 10800000 /* ignore orphaned trackers older than 3 hours */,
+    /* AppUpgrader mutex failure ("Another update operation is being performed: ...") */
+    MUTEX_PATTERN: /another update operation is being performed/i,
+
     /* ------------------------------------------------------------------ *
      * Public API
      * ------------------------------------------------------------------ */
@@ -374,6 +381,19 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         if (!appId || !version)
             return JSON.stringify({ ok: false, error: 'The install-log row has no application id or target version.' })
 
+        /* Safety net: AppUpgrader takes the app-install mutex and fails at once
+           ("Another update operation is being performed") when any other
+           install / CICD operation runs. Never call it while the instance is
+           busy — leave the row queued and let the client wait and retry. */
+        var activity = this._installActivity(rowId)
+        if (activity.running > 0)
+            return JSON.stringify({
+                ok: false,
+                busy: true,
+                running: activity.running,
+                error: 'Another application install is running on the instance (' + activity.summary + '). The row stays queued.',
+            })
+
         /* Defensive re-check: only request demo data when the target version
            (or the installed record) actually ships it. Otherwise install
            without it and say so on the row. */
@@ -422,6 +442,50 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         )
         gr.update()
         return JSON.stringify({ ok: true, progressId: trackerId, demoData: useDemoData })
+    },
+
+    /**
+     * Read-only: is any application install / CICD operation active on the
+     * instance right now? Optional rowId is excluded from the count.
+     */
+    getInstallActivity: function () {
+        var denied = this._guard('getInstallActivity')
+        if (denied) return denied
+        var rowId = this._sysId(this._param('rowId'))
+        return JSON.stringify(this._installActivity(rowId))
+    },
+
+    /**
+     * Put a row that failed ONLY because the AppUpgrader mutex was held
+     * ("Another update operation is being performed") back to queued so the
+     * client can retry it once the instance is idle. Any other failure is
+     * refused. The client bounds how many times it asks.
+     */
+    requeueConflictRow: function () {
+        var denied = this._guard('requeueConflictRow')
+        if (denied) return denied
+
+        var rowId = this._sysId(this._param('rowId'))
+        if (!rowId) return JSON.stringify({ ok: false, error: 'A valid rowId is required.' })
+
+        var gr = new GlideRecord(this.LOG_TABLE)
+        if (!gr.get(rowId)) return JSON.stringify({ ok: false, error: 'Install log row not found.' })
+        if (gr.getValue('u_status') !== 'failed')
+            return JSON.stringify({ ok: false, error: 'Only failed rows can be re-queued.' })
+        if (!this.MUTEX_PATTERN.test(String(gr.getValue('u_error_message') || '')))
+            return JSON.stringify({ ok: false, error: 'The row did not fail because of an install conflict.' })
+
+        gr.setValue('u_status', 'queued')
+        gr.setValue('u_progress_id', '')
+        gr.setValue('u_percent_complete', 0)
+        gr.setValue('u_started_at', '')
+        gr.setValue('u_completed_at', '')
+        gr.setValue(
+            'u_error_message',
+            'Re-queued by ' + gs.getUserName() + ' after an install conflict (another update operation was running).'
+        )
+        gr.update()
+        return JSON.stringify({ ok: true })
     },
 
     /** Mark a still-queued row failed (the client could not start the install). */
@@ -725,6 +789,104 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         return out
     },
 
+    /**
+     * Anything that would hold (or is about to take) the application-install
+     * mutex: live install workers — including the CICD App Repo worker
+     * ("CICDAppRepoService$CICDInstallWorker"), which _liveInstallWorkers does
+     * not match — pending/running install execution trackers (CICD requests
+     * wait as a Pending tracker before their worker exists), and our own
+     * installing/in_progress rows whose tracker is still running or was only
+     * just launched. Queued rows are never counted. excludeRowId (and its
+     * tracker) is ignored so a row never blocks itself.
+     */
+    _installActivity: function (excludeRowId) {
+        var out = { running: 0, idle: true, workers: [], rows: 0, summary: '' }
+        var seen = {}
+        var since = new GlideDateTime()
+        since.addSeconds(-Math.round(this.ACTIVITY_WINDOW_MS / 1000))
+        var sinceValue = since.getValue()
+
+        var excludeProgress = ''
+        if (excludeRowId) {
+            try {
+                var self = new GlideRecord(this.LOG_TABLE)
+                if (self.get(excludeRowId)) excludeProgress = this._sysId(self.getValue('u_progress_id'))
+            } catch (e0) {
+                excludeProgress = ''
+            }
+        }
+
+        try {
+            var w = new GlideRecord(this.WORKER_TABLE)
+            var wc = w.addQuery('name', 'CONTAINS', 'Install')
+            wc.addOrCondition('name', 'CONTAINS', 'CICD')
+            w.addQuery('state', 'IN', this.ACTIVE_WORKER_STATES)
+            w.addQuery('sys_created_on', '>=', sinceValue)
+            w.orderByDesc('sys_created_on')
+            w.setLimit(50)
+            w.query()
+            while (w.next()) {
+                var wid = w.getUniqueValue()
+                if (seen[wid] || wid === excludeProgress) continue
+                seen[wid] = true
+                out.workers.push({ id: wid, name: w.getValue('name') || 'Install', source: this.WORKER_TABLE })
+            }
+        } catch (e1) {
+            gs.warn(this.LOG + '_installActivity workers: ' + e1)
+        }
+
+        try {
+            var t = new GlideRecord(this.TRACKER_TABLE)
+            var tc = t.addQuery('type', 'sys.applifecycle.operation')
+            tc.addOrCondition('name', 'CONTAINS', 'Install')
+            t.addQuery('state', 'IN', this.ACTIVE_TRACKER_STATES)
+            t.addQuery('sys_created_on', '>=', sinceValue)
+            t.orderByDesc('sys_created_on')
+            t.setLimit(50)
+            t.query()
+            while (t.next()) {
+                var tid = t.getUniqueValue()
+                if (seen[tid] || tid === excludeProgress) continue
+                seen[tid] = true
+                out.workers.push({ id: tid, name: t.getValue('name') || 'Install', source: this.TRACKER_TABLE })
+            }
+        } catch (e2) {
+            gs.warn(this.LOG + '_installActivity trackers: ' + e2)
+        }
+
+        try {
+            var gr = new GlideRecord(this.LOG_TABLE)
+            gr.addQuery('u_status', 'IN', 'installing,in_progress')
+            gr.setLimit(this.ROW_CAP)
+            gr.query()
+            while (gr.next()) {
+                if (excludeRowId && gr.getUniqueValue() === excludeRowId) continue
+                var pid = this._sysId(gr.getValue('u_progress_id'))
+                if (pid && seen[pid]) continue
+                var active = false
+                if (pid) {
+                    var tr = this._readTracker(pid)
+                    active = tr ? tr.state === 'running' : this._msSince(gr.getValue('u_started_at')) < this.GRACE_MS
+                } else {
+                    active = this._msSince(gr.getValue('u_started_at') || gr.getValue('sys_updated_on')) < this.GRACE_MS
+                }
+                if (!active) continue
+                if (pid) seen[pid] = true
+                out.rows++
+                out.workers.push({ id: pid, name: gr.getValue('u_app_name') || 'Install log row', source: this.LOG_TABLE })
+            }
+        } catch (e3) {
+            gs.warn(this.LOG + '_installActivity rows: ' + e3)
+        }
+
+        out.running = out.workers.length
+        out.idle = out.running === 0
+        var names = []
+        for (var i = 0; i < out.workers.length && i < 3; i++) names.push(out.workers[i].name)
+        out.summary = names.join(', ') + (out.workers.length > 3 ? ' and ' + (out.workers.length - 3) + ' more' : '')
+        return out
+    },
+
     /* ------------------------------------------------------------------ *
      * Instance information
      * ------------------------------------------------------------------ */
@@ -943,7 +1105,11 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         var tracker = progressId ? this._readTracker(progressId) : null
 
         if (!tracker) {
-            if (!this._isStale(gr)) return status
+            /* A never-launched queued row in a sequential (demo data) batch may
+               legitimately wait a long time behind earlier rows, so it only
+               times out after STALE_MS without ANY activity in its batch. */
+            var stale = status === 'queued' && !progressId ? this._queuedIsStale(gr) : this._isStale(gr)
+            if (!stale) return status
             if (status === 'queued')
                 return this._finish(gr, 'failed', 0, 'Timed out waiting for an install worker to be attached.')
             return this._finish(
@@ -1082,6 +1248,24 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
     _isStale: function (gr) {
         var base = gr.getValue('u_started_at') || gr.getValue('sys_created_on') || ''
         return this._msSince(base) > this.STALE_MS
+    },
+
+    /* Queued row: stale only when neither it nor any row of its batch changed for STALE_MS. */
+    _queuedIsStale: function (gr) {
+        if (this._msSince(gr.getValue('sys_updated_on') || gr.getValue('sys_created_on')) <= this.STALE_MS) return false
+        var sessionId = gr.getValue('u_session_id') || ''
+        if (!sessionId) return true
+        try {
+            var last = new GlideRecord(this.LOG_TABLE)
+            last.addQuery('u_session_id', sessionId)
+            last.orderByDesc('sys_updated_on')
+            last.setLimit(1)
+            last.query()
+            if (last.next()) return this._msSince(last.getValue('sys_updated_on')) > this.STALE_MS
+        } catch (e) {
+            gs.warn(this.LOG + '_queuedIsStale: ' + e)
+        }
+        return true
     },
 
     _msSince: function (dateTime) {

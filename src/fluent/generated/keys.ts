@@ -9,6 +9,10 @@ declare global {
                         table: 'sys_scope_privilege'
                         id: '255bfe34c30d1f505ebcb16bb001317a'
                     }
+                    '2ac883fcc3895f505ebcb16bb0013156': {
+                        table: 'sys_scope_privilege'
+                        id: '2ac883fcc3895f505ebcb16bb0013156'
+                    }
                     '355b7270c3cd1f505ebcb16bb00131bd': {
                         table: 'sys_scope_privilege'
                         id: '355b7270c3cd1f505ebcb16bb00131bd'
@@ -52,6 +56,14 @@ declare global {
                     a65ea2bcc3c51f505ebcb16bb00131fe: {
                         table: 'sys_scope_privilege'
                         id: 'a65ea2bcc3c51f505ebcb16bb00131fe'
+                    }
+                    aac883fcc3895f505ebcb16bb001312e: {
+                        table: 'sys_scope_privilege'
+                        id: 'aac883fcc3895f505ebcb16bb001312e'
+                    }
+                    aec883fcc3895f505ebcb16bb0013137: {
+                        table: 'sys_scope_privilege'
+                        id: 'aec883fcc3895f505ebcb16bb0013137'
                     }
                     'app.css': {
                         table: 'sys_ux_theme_asset'

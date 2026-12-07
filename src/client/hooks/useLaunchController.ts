@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createBatch, type BatchRow, type CreateBatchResult } from '../services/api'
 import { messageOf } from '../services/ajax'
-import { launchBatch } from '../services/installer'
+import { isSequential, launchBatch, type LaunchRowStatus } from '../services/installer'
 
-export type LaunchRowStatus = 'queued' | 'installing' | 'failed'
+export type { LaunchRowStatus }
 
 export interface LaunchRow {
     row: BatchRow
@@ -23,6 +23,8 @@ export interface LaunchController {
     fatal: string
     /** Demo data was requested for the current launch. */
     loadDemoData: boolean
+    /** Demo data in the batch: rows run one at a time and the page must stay open. */
+    sequential: boolean
     start: (appIds: string[], loadDemoData?: boolean) => void
     reset: () => void
 }
@@ -41,6 +43,7 @@ export function useLaunchController(): LaunchController {
     const [error, setError] = useState('')
     const [fatal, setFatal] = useState('')
     const [loadDemoData, setLoadDemoData] = useState(false)
+    const [sequential, setSequential] = useState(false)
 
     const unmounted = useRef(false)
     const inFlight = useRef(false)
@@ -74,6 +77,7 @@ export function useLaunchController(): LaunchController {
             if (inFlight.current || !appIds.length) return
             inFlight.current = true
             setLoadDemoData(withDemoData)
+            setSequential(false)
             setPreparing(true)
             setError('')
             setFatal('')
@@ -87,11 +91,18 @@ export function useLaunchController(): LaunchController {
                     const batchRows = batch.rows ?? []
                     setSessionId(batch.sessionId ?? '')
                     setSkipped(batch.skipped ?? [])
+                    const options = { loadDemoData: withDemoData, sessionId: batch.sessionId ?? '' }
+                    const oneAtATime = isSequential(batchRows, options)
+                    setSequential(oneAtATime)
                     setRows(
-                        batchRows.map((row) => ({
+                        batchRows.map((row, index) => ({
                             row,
                             status: 'queued' as LaunchRowStatus,
-                            message: 'Waiting for the installs ahead of it to be enqueued.',
+                            message: oneAtATime
+                                ? index === 0
+                                    ? 'Waiting for the instance to be idle\u2026'
+                                    : 'Waiting for the previous install to finish\u2026'
+                                : 'Waiting for the installs ahead of it to be enqueued.',
                         })),
                     )
                     setPreparing(false)
@@ -104,7 +115,7 @@ export function useLaunchController(): LaunchController {
                             onFatal: (message) => setFatal(message),
                             isAborted: () => unmounted.current,
                         },
-                        { loadDemoData: withDemoData },
+                        options,
                     )
                 } catch (caught) {
                     setError(messageOf(caught))
@@ -128,7 +139,8 @@ export function useLaunchController(): LaunchController {
         setError('')
         setFatal('')
         setLoadDemoData(false)
+        setSequential(false)
     }, [])
 
-    return { preparing, running, sessionId, rows, skipped, error, fatal, loadDemoData, start, reset }
+    return { preparing, running, sessionId, rows, skipped, error, fatal, loadDemoData, sequential, start, reset }
 }
