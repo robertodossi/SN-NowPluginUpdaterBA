@@ -1,0 +1,172 @@
+/*
+ * Fixed visual theme for the Now Plugin Updater console.
+ *
+ * Why this file exists: the page loads the instance theme through
+ * <sdk:now-ux-globals>, so every --now-* token (and therefore the colours of our
+ * own CSS and of the @servicenow/react-components) used to come from whatever
+ * theme the target instance or user had active (custom branding, Coral, dark
+ * mode...). The same app looked different on every instance.
+ *
+ * Here the Horizon (Polaris) LIGHT palette is pinned in the source code, so the
+ * console looks the same everywhere. Values are the official Horizon light
+ * values. `html:root` + !important wins over the instance theme variables.
+ * To change the look of the app, edit the values below (RGB triplets).
+ */
+html:root {
+    color-scheme: light;
+
+    /* ---------- Typography ---------- */
+    --now-font-family: Lato, Arial, sans-serif !important;
+    --now-actionable--font-family: Lato, Arial, sans-serif !important;
+
+    /* ---------- Brand: primary (buttons, links, accents) ---------- */
+    --now-color--primary-0: 189, 222, 231 !important;
+    --now-color--primary-1: 0, 128, 163 !important;
+    --now-color--primary-2: 0, 86, 110 !important;
+    --now-color--primary-3: 0, 45, 57 !important;
+
+    /* ---------- Brand: secondary ---------- */
+    --now-color--secondary-0: 191, 218, 225 !important;
+    --now-color--secondary-1: 10, 111, 141 !important;
+    --now-color--secondary-2: 7, 75, 95 !important;
+    --now-color--secondary-3: 4, 39, 49 !important;
+
+    /* ---------- Interactive (selection, toggles, menus) ---------- */
+    --now-color--interactive-0: 189, 222, 231 !important;
+    --now-color--interactive-1: 94, 175, 197 !important;
+    --now-color--interactive-2: 0, 128, 163 !important;
+    --now-color--interactive-3: 0, 83, 106 !important;
+    --now-color--interactive-4: 0, 38, 49 !important;
+
+    /* ---------- Neutrals ---------- */
+    --now-color--neutral-0: 255, 255, 255 !important;
+    --now-color--neutral-1: 245, 246, 247 !important;
+    --now-color--neutral-2: 226, 229, 231 !important;
+    --now-color--neutral-3: 207, 213, 215 !important;
+    --now-color--neutral-4: 188, 195, 199 !important;
+    --now-color--neutral-5: 170, 178, 182 !important;
+    --now-color--neutral-6: 151, 162, 166 !important;
+    --now-color--neutral-7: 133, 144, 149 !important;
+    --now-color--neutral-8: 115, 127, 132 !important;
+    --now-color--neutral-9: 97, 109, 116 !important;
+    --now-color--neutral-10: 79, 92, 98 !important;
+    --now-color--neutral-11: 61, 74, 80 !important;
+    --now-color--neutral-12: 55, 68, 74 !important;
+    --now-color--neutral-13: 48, 61, 66 !important;
+    --now-color--neutral-14: 41, 53, 59 !important;
+    --now-color--neutral-15: 35, 46, 51 !important;
+    --now-color--neutral-16: 29, 39, 43 !important;
+    --now-color--neutral-17: 22, 31, 35 !important;
+    --now-color--neutral-18: 16, 23, 26 !important;
+    --now-color--neutral-19: 11, 16, 18 !important;
+    --now-color--neutral-20: 5, 8, 9 !important;
+    --now-color--neutral-21: 0, 0, 0 !important;
+
+    /* ---------- Backgrounds & text ---------- */
+    --now-color_background--primary: 255, 255, 255 !important;
+    --now-color_background--secondary: 245, 246, 247 !important;
+    --now-color_background--tertiary: 226, 229, 231 !important;
+    --now-color_background--primary-actionable: 16, 23, 26 !important;
+    --now-color_background--secondary-actionable: 35, 46, 51 !important;
+    --now-color_background--tertiary-actionable: 55, 68, 74 !important;
+    --now-color_text--primary: 16, 23, 26 !important;
+    --now-color_text--secondary: 35, 46, 51 !important;
+    --now-color_text--tertiary: 55, 68, 74 !important;
+    --now-color_text--primary-actionable: 255, 255, 255 !important;
+    --now-color_text--secondary-actionable: 245, 246, 247 !important;
+    --now-color_text--tertiary-actionable: 226, 229, 231 !important;
+
+    /* ---------- Focus ---------- */
+    --now-color--focus-1: 102, 173, 90 !important;
+    --now-color--focus-2: 36, 138, 19 !important;
+    --now-color--focus-3: 13, 51, 7 !important;
+    --now-color_focus-ring: 36, 138, 19 !important;
+    --now-color_focus-ring_shadow: 255, 255, 255 !important;
+
+    /* ---------- Status colours (alerts, badges, progress) ---------- */
+    --now-color_alert--info-0: 189, 220, 242 !important;
+    --now-color_alert--info-1: 94, 171, 223 !important;
+    --now-color_alert--info-2: 0, 121, 204 !important;
+    --now-color_alert--info-3: 0, 92, 155 !important;
+    --now-color_alert--info-4: 0, 63, 106 !important;
+    --now-color_alert--positive-0: 202, 223, 192 !important;
+    --now-color_alert--positive-1: 126, 177, 101 !important;
+    --now-color_alert--positive-2: 51, 131, 11 !important;
+    --now-color_alert--positive-3: 38, 97, 8 !important;
+    --now-color_alert--positive-4: 24, 62, 5 !important;
+    --now-color_alert--positive-5: 11, 28, 2 !important;
+    --now-color_alert--warning-0: 251, 247, 191 !important;
+    --now-color_alert--warning-1: 246, 236, 96 !important;
+    --now-color_alert--warning-2: 240, 224, 0 !important;
+    --now-color_alert--warning-3: 182, 170, 0 !important;
+    --now-color_alert--warning-4: 125, 116, 0 !important;
+    --now-color_alert--warning-5: 67, 63, 0 !important;
+    --now-color_alert--high-0: 255, 229, 191 !important;
+    --now-color_alert--high-1: 254, 190, 96 !important;
+    --now-color_alert--high-2: 253, 151, 0 !important;
+    --now-color_alert--high-3: 192, 115, 0 !important;
+    --now-color_alert--high-4: 132, 79, 0 !important;
+    --now-color_alert--high-5: 71, 42, 0 !important;
+    --now-color_alert--critical-0: 248, 200, 205 !important;
+    --now-color_alert--critical-1: 238, 118, 131 !important;
+    --now-color_alert--critical-2: 228, 35, 56 !important;
+    --now-color_alert--critical-3: 182, 28, 45 !important;
+    --now-color_alert--critical-4: 137, 21, 34 !important;
+    --now-color_alert--critical-5: 91, 14, 22 !important;
+
+    /* ---------- Accent used by KPI cards / hero gradient ---------- */
+    --now-color_grouped--purple-0: 239, 222, 250 !important;
+    --now-color_grouped--purple-1: 214, 172, 242 !important;
+    --now-color_grouped--purple-2: 189, 122, 234 !important;
+    --now-color_grouped--purple-3: 148, 96, 183 !important;
+    --now-color_grouped--purple-4: 107, 69, 133 !important;
+
+    /* ---------- Key component tokens (in case a theme sets them directly) ---------- */
+    --now-actionable--primary--background-color: 0, 128, 163 !important;
+    --now-actionable--primary--background-color--hover: 0, 86, 110 !important;
+    --now-actionable--primary--background-color--active: 0, 45, 57 !important;
+    --now-actionable--primary--border-color: 0, 128, 163 !important;
+    --now-actionable_label--primary--color: 255, 255, 255 !important;
+    --now-actionable--secondary--background-color: 35, 46, 51 !important;
+    --now-text-link--primary--color: 25, 85, 190 !important;
+    --now-text-link--primary--color--hover: 17, 58, 130 !important;
+    --now-container--color: 255, 255, 255 !important;
+    --now-container--border-color: 207, 213, 215 !important;
+    --now-container-card--background-color: 255, 255, 255 !important;
+    --now-container-card--border-color: 207, 213, 215 !important;
+    --now-tabs--color: 16, 23, 26 !important;
+    --now-menu-list--primary--background-color--hover: 189, 222, 231 !important;
+
+    /* ---------- Shape & elevation ---------- */
+    --now-actionable--border-radius: 6px !important;
+    --now-container--border-radius: 4px !important;
+    --now-container-card--border-radius: 4px !important;
+    --now-static-border-radius--sm: 0.125rem !important;
+    --now-static-border-radius--md: 0.25rem !important;
+    --now-static-border-radius--lg: 0.5rem !important;
+    --now-static-drop-shadow--sm: 0 0.125rem 0.25rem 0 rgba(56, 56, 56, 0.25) !important;
+    --now-static-drop-shadow--md: 0 0.25rem 0.5rem 0 rgba(56, 56, 56, 0.25) !important;
+    --now-static-drop-shadow--lg: 0 0.5rem 0.75rem 0 rgba(56, 56, 56, 0.25) !important;
+
+    /* ---------- Spacing & type scale ---------- */
+    --now-static-space--xxs: 0.125rem !important;
+    --now-static-space--xs: 0.25rem !important;
+    --now-static-space--sm: 0.5rem !important;
+    --now-static-space--md: 0.75rem !important;
+    --now-static-space--lg: 1rem !important;
+    --now-static-space--xl: 1.5rem !important;
+    --now-static-space--xxl: 2rem !important;
+    --now-static-font-size--sm: 0.75rem !important;
+    --now-static-font-size--md: 1rem !important;
+    --now-static-font-size--lg: 1.25rem !important;
+    --now-static-font-size--xl: 1.5rem !important;
+    --now-static-line-height: 1.25 !important;
+}
+
+/* Page canvas: fixed background, text colour and font regardless of the instance theme */
+html:root,
+html:root body {
+    background-color: rgb(255, 255, 255);
+    color: rgb(16, 23, 26);
+    font-family: Lato, Arial, sans-serif;
+}
