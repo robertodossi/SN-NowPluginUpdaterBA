@@ -1,0 +1,176 @@
+import { messageOf } from './ajax'
+import { SessionExpiredError } from './installer'
+import { extractProgressId } from './progress-id'
+import {
+    attachSuiteTracker,
+    createSuiteBatch,
+    failRow,
+    type CreateSuiteBatchResult,
+    type SuitePlan,
+} from './api'
+
+/**
+ * AI suite update, driven exactly like the native Upgrade Console
+ * ("Batch update gc apps"): the browser calls the platform's own App Manager
+ * REST API under the signed-in admin's session —
+ *   1. POST /appmanager/batch/dependencies  (native dependency resolver)
+ *   2. POST /appmanager/product/install     (ONE batch install plan)
+ * The install-log rows and the install plan are built server-side by
+ * PluginUpdaterAjax.createSuiteBatch (app ids / versions never come from the
+ * browser), and the returned batch execution tracker is bound to every row so
+ * the Monitor view and the reconciler follow the batch.
+ */
+const BASE = '/api/sn_appclient/v1/appmanager'
+const REQUEST_TIMEOUT = 120_000
+const SYS_ID = /^[0-9a-f]{32}$/i
+
+export interface SuiteDependency {
+    id: string
+    version: string
+    name: string
+}
+
+export interface SuiteLaunch {
+    sessionId: string
+    progressId: string
+    batch: CreateSuiteBatchResult
+}
+
+async function appManagerPost<T>(path: string, body: unknown, label: string): Promise<T> {
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT)
+    let response: Response
+    try {
+        response = await fetch(`${BASE}${path}`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            signal: controller.signal,
+            headers: {
+                'X-UserToken': window.g_ck ?? '',
+                Accept: 'application/json',
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(body),
+        })
+    } catch (error) {
+        if (controller.signal.aborted) throw new Error(`The ${label} request timed out before the instance replied.`)
+        throw new Error(`Could not reach the ${label} API: ${messageOf(error)}`)
+    } finally {
+        window.clearTimeout(timer)
+    }
+
+    if (response.status === 401) throw new SessionExpiredError()
+
+    const text = await response.text()
+    let payload: unknown = null
+    try {
+        payload = text ? JSON.parse(text) : null
+    } catch {
+        payload = null
+    }
+    if (!response.ok) {
+        const detail = payload as { error?: { message?: string; detail?: string } } | null
+        const reason =
+            response.status === 403
+                ? 'You are not allowed to use the App Manager API (the snc_internal and admin roles are required).'
+                : detail?.error?.message || detail?.error?.detail || text.slice(0, 300) || `HTTP ${response.status}`
+        throw new Error(`${label} request failed (HTTP ${response.status}): ${reason}`)
+    }
+    const envelope = payload as { result?: T } | null
+    return ((envelope && 'result' in envelope ? envelope.result : payload) ?? {}) as T
+}
+
+/** Members that will be updated, in the shape the native resolver expects. */
+const updatableMembers = (plan: SuitePlan) => plan.rows.filter((row) => row.state === 'update')
+
+/**
+ * Asks the platform which extra applications the suite members need (same
+ * call and payload as the Upgrade Console). Plugins and entries without an
+ * application id/version are dropped; the server re-validates the rest.
+ */
+export async function resolveSuiteDependencies(plan: SuitePlan): Promise<SuiteDependency[]> {
+    const members = updatableMembers(plan)
+    if (!members.length) return []
+    const result = await appManagerPost<{ dependencies?: unknown }>(
+        '/batch/dependencies?targetRelease=false',
+        {
+            dependencies: members.map((row) => ({
+                scope: row.scope,
+                version: row.requestedVersion || row.target,
+                dependencies: row.dependencies || '',
+            })),
+            suiteInfo: { selectedSuiteId: plan.suite.sysId, selectedAppId: members[0].appId },
+        },
+        'Dependency check',
+    )
+    const raw = result?.dependencies
+    const list: Record<string, unknown>[] = Array.isArray(raw)
+        ? raw
+        : raw && typeof raw === 'object'
+          ? (Object.values(raw as Record<string, unknown>) as Record<string, unknown>[])
+          : []
+
+    const memberIds = new Set(plan.rows.map((row) => row.appId))
+    const seen = new Set<string>()
+    const out: SuiteDependency[] = []
+    for (const dep of list) {
+        if (!dep || typeof dep !== 'object') continue
+        const id = String(dep.source_app_id ?? dep.id ?? '').trim()
+        const version = String(dep.minVersion ?? dep.version ?? '').trim()
+        if (!SYS_ID.test(id) || !version || version === 'sys' || memberIds.has(id) || seen.has(id)) continue
+        seen.add(id)
+        out.push({ id, version, name: String(dep.Id ?? dep.name ?? dep.scope ?? id) })
+    }
+    return out
+}
+
+const trackerOf = (result: Record<string, any> | null): string => {
+    const direct = String(
+        result?.trackerId ?? result?.batchInfo?.execution_tracker_id ?? result?.execution_tracker_id ?? '',
+    ).trim()
+    if (SYS_ID.test(direct)) return direct
+    const scanned = extractProgressId({ result })
+    return SYS_ID.test(scanned) ? scanned : ''
+}
+
+/**
+ * Creates the logged suite batch, launches ONE native batch install for it
+ * and binds the returned execution tracker to every row. When the launch
+ * fails the queued rows are marked failed so the log tells the truth.
+ */
+export async function launchSuiteInstall(suiteId: string, dependencies: SuiteDependency[]): Promise<SuiteLaunch> {
+    const batch = await createSuiteBatch(
+        suiteId,
+        dependencies.map(({ id, version }) => ({ id, version })),
+    )
+    if (!batch.sessionId || !batch.payload || !batch.rows?.length) {
+        throw new Error(batch.error || 'The suite batch could not be created.')
+    }
+
+    const failAll = async (message: string) => {
+        await Promise.all((batch.rows ?? []).map((row) => failRow(row.rowId, message).catch(() => undefined)))
+    }
+
+    let progressId = ''
+    try {
+        const result = await appManagerPost<Record<string, any>>('/product/install', batch.payload, 'Suite install')
+        progressId = trackerOf(result)
+        if (!progressId) {
+            const reason = String(result?.error ?? result?.message ?? result?.status_message ?? '').trim()
+            throw new Error(
+                `The platform did not return a batch install tracker id${reason ? `: ${reason}` : '.'}`,
+            )
+        }
+    } catch (error) {
+        await failAll(`The suite install could not be started: ${messageOf(error)}`)
+        throw error
+    }
+
+    const attached = await attachSuiteTracker(batch.sessionId, progressId)
+    if (!attached.ok) {
+        throw new Error(
+            `The suite install started (tracker ${progressId}) but could not be recorded: ${attached.error || 'unknown error'}.`,
+        )
+    }
+    return { sessionId: batch.sessionId, progressId, batch }
+}

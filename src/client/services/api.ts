@@ -165,6 +165,93 @@ export const requeueConflictRow = (rowId: string) =>
 export const failRow = (rowId: string, message: string) =>
     callJson<{ ok?: boolean; error?: string }>('failRow', { rowId, message }, READ_TIMEOUT)
 
+/* ---------- AI Suites (sys_suite_config) ---------- */
+
+export interface SuiteConfig {
+    sysId: string
+    name: string
+    version: string
+    platform: string
+    installed: boolean
+    compatible: boolean
+}
+
+export interface SuiteOverview {
+    name: string
+    installed: SuiteConfig
+    /** Compatible, non-RC versions newer than the installed one, newest first. */
+    updates: SuiteConfig[]
+}
+
+export type SuiteMemberState = 'update' | 'current' | 'downgrade' | 'unavailable' | 'blocked'
+
+export interface SuiteMember {
+    appId: string
+    name: string
+    scope: string
+    current: string
+    target: string
+    /** sys_app_version version that will be requested (differs only for SNAPSHOT suite versions). */
+    requestedVersion: string
+    state: SuiteMemberState
+    reason: string
+    /** Target-version manifest dependencies ("scope:version,..."), for the native resolver. */
+    dependencies: string
+}
+
+export interface SuitePlan {
+    suite: SuiteConfig
+    rows: SuiteMember[]
+    counts: Record<SuiteMemberState | 'members' | 'installed' | 'notInstalled', number>
+    /** Non-empty when this suite version cannot be launched. */
+    blockReason: string
+}
+
+export interface SuiteInstallPayload {
+    install_plan: {
+        packages: {
+            id: string
+            type: 'application'
+            requested_version: string
+            load_demo_data: boolean
+            notes: string
+        }[]
+        product_id: string
+        name: string
+        notes: string
+    }
+    type: 'application'
+}
+
+export interface CreateSuiteBatchResult {
+    sessionId: string
+    rows?: (BatchRow & { role?: 'member' | 'dependency' })[]
+    skipped?: { appId: string; name: string; reason: string }[]
+    payload?: SuiteInstallPayload | null
+    busy?: boolean
+    error?: string | null
+}
+
+export const getSuiteData = () =>
+    callJson<{ suites?: SuiteOverview[]; error?: string | null }>('getSuiteData')
+
+export const getSuitePlan = (suiteId: string) =>
+    callJson<{ plan?: SuitePlan | null; error?: string | null }>('getSuitePlan', { suiteId })
+
+export const createSuiteBatch = (suiteId: string, dependencies: { id: string; version: string }[]) =>
+    callJson<CreateSuiteBatchResult>(
+        'createSuiteBatch',
+        { suiteId, dependencies: JSON.stringify(dependencies) },
+        WRITE_TIMEOUT,
+    )
+
+export const attachSuiteTracker = (sessionId: string, progressId: string) =>
+    callJson<{ ok?: boolean; attached?: number; error?: string | null }>(
+        'attachSuiteTracker',
+        { sessionId, progressId },
+        READ_TIMEOUT,
+    )
+
 export const cancelRemaining = (sessionId: string) =>
     callJson<{ cancelled?: number; stillQueued?: number; error?: string }>(
         'cancelRemaining',

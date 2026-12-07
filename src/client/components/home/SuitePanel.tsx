@@ -1,0 +1,396 @@
+import React, { useEffect, useRef, useState } from 'react'
+import { Button } from '@servicenow/react-components/Button'
+import { Alert } from '@servicenow/react-components/Alert'
+import { Select } from '@servicenow/react-components/Select'
+import { Loader } from '@servicenow/react-components/Loader'
+import { ProgressBar } from '@servicenow/react-components/ProgressBar'
+import { HighlightedValue } from '@servicenow/react-components/HighlightedValue'
+import {
+    getBatchStatus,
+    getSuiteData,
+    getSuitePlan,
+    type BatchStatus,
+    type SuiteMemberState,
+    type SuiteOverview,
+    type SuitePlan,
+} from '../../services/api'
+import { messageOf } from '../../services/ajax'
+import { launchSuiteInstall, type SuiteDependency } from '../../services/suite-install'
+import { useAsync } from '../../hooks/useAsync'
+import { EmptyState, ErrorNotice } from '../Feedback'
+import { DefinitionGrid, SectionHeading, VersionDelta } from '../Bits'
+import SuiteConfirmModal from './SuiteConfirmModal'
+
+const POLL_MS = 10_000
+
+type RunState = {
+    phase: 'idle' | 'starting' | 'running' | 'done' | 'error'
+    sessionId: string
+    status: BatchStatus | null
+    message: string
+}
+
+const IDLE: RunState = { phase: 'idle', sessionId: '', status: null, message: '' }
+
+const STATE_META: Record<SuiteMemberState, { label: string; color: 'info' | 'positive' | 'warning' | 'critical' | 'gray' }> = {
+    update: { label: 'Needs update', color: 'info' },
+    current: { label: 'Up to date', color: 'positive' },
+    downgrade: { label: 'Newer installed - skipped', color: 'gray' },
+    unavailable: { label: 'Version not available', color: 'warning' },
+    blocked: { label: 'Blocked', color: 'critical' },
+}
+
+export default function SuitePanel({
+    instanceName,
+    installing,
+    syncRunning,
+    onOpenMonitor,
+    onFinished,
+    onRunningChange,
+}: {
+    instanceName: string
+    installing: number
+    syncRunning: boolean
+    onOpenMonitor: (sessionId: string) => void
+    onFinished: () => void
+    onRunningChange: (running: boolean) => void
+}) {
+    const suites = useAsync(getSuiteData)
+    const [targetId, setTargetId] = useState('')
+    const [plan, setPlan] = useState<SuitePlan | null>(null)
+    const [planError, setPlanError] = useState('')
+    const [planLoading, setPlanLoading] = useState(false)
+    const [planTick, setPlanTick] = useState(0)
+    const [confirmOpen, setConfirmOpen] = useState(false)
+    const [run, setRun] = useState<RunState>(IDLE)
+    const mounted = useRef(true)
+
+    useEffect(() => {
+        mounted.current = true
+        return () => {
+            mounted.current = false
+        }
+    }, [])
+
+    const list: SuiteOverview[] = suites.data?.suites ?? []
+    const candidates = list.flatMap((suite) => suite.updates)
+    const active = run.phase === 'starting' || run.phase === 'running'
+
+    useEffect(() => {
+        onRunningChange(active)
+    }, [active])
+
+    /* Default target: the newest compatible version; keep a still-valid choice. */
+    useEffect(() => {
+        if (targetId && candidates.some((candidate) => candidate.sysId === targetId)) return
+        setTargetId(candidates[0]?.sysId ?? '')
+    }, [suites.data])
+
+    useEffect(() => {
+        if (!targetId) {
+            setPlan(null)
+            setPlanError('')
+            return undefined
+        }
+        let cancelled = false
+        setPlanLoading(true)
+        setPlanError('')
+        getSuitePlan(targetId)
+            .then((result) => {
+                if (cancelled) return
+                setPlan(result.plan ?? null)
+                setPlanError(result.error || '')
+            })
+            .catch((caught: unknown) => {
+                if (!cancelled) setPlanError(messageOf(caught))
+            })
+            .finally(() => {
+                if (!cancelled) setPlanLoading(false)
+            })
+        return () => {
+            cancelled = true
+        }
+    }, [targetId, planTick])
+
+    /* Follow the batch through the existing reconciler until every row is final. */
+    useEffect(() => {
+        if (run.phase !== 'running' || !run.sessionId) return undefined
+        let stopped = false
+        const poll = async () => {
+            try {
+                const status = await getBatchStatus(run.sessionId)
+                if (stopped || !mounted.current) return
+                if (status.done) {
+                    const counts = status.counts ?? {}
+                    setRun({
+                        phase: 'done',
+                        sessionId: run.sessionId,
+                        status,
+                        message: `Suite install finished: ${counts.complete ?? 0} updated, ${counts.failed ?? 0} failed, ${counts.cancelled ?? 0} cancelled.`,
+                    })
+                    suites.reload()
+                    setPlanTick((tick) => tick + 1)
+                    onFinished()
+                } else {
+                    setRun((previous) => ({ ...previous, status }))
+                }
+            } catch (caught) {
+                if (!stopped && mounted.current) setRun((previous) => ({ ...previous, message: messageOf(caught) }))
+            }
+        }
+        poll()
+        const timer = window.setInterval(poll, POLL_MS)
+        return () => {
+            stopped = true
+            window.clearInterval(timer)
+        }
+    }, [run.phase, run.sessionId])
+
+    const startSuite = async (dependencies: SuiteDependency[]) => {
+        if (!plan || active) return
+        setRun({ ...IDLE, phase: 'starting' })
+        try {
+            const launch = await launchSuiteInstall(plan.suite.sysId, dependencies)
+            if (!mounted.current) return
+            setConfirmOpen(false)
+            const skipped = launch.batch.skipped?.length ?? 0
+            setRun({
+                phase: 'running',
+                sessionId: launch.sessionId,
+                status: null,
+                message: skipped
+                    ? `${skipped} application${skipped === 1 ? ' was' : 's were'} left out of the batch (see the confirmation details).`
+                    : '',
+            })
+        } catch (caught) {
+            if (!mounted.current) return
+            setConfirmOpen(false)
+            setRun({ ...IDLE, phase: 'error', message: messageOf(caught) })
+            setPlanTick((tick) => tick + 1)
+            onFinished()
+        }
+    }
+
+    const blockedBy =
+        installing > 0
+            ? 'Wait for the running installs to finish before updating the suite.'
+            : syncRunning
+              ? 'Wait for the Store sync to finish before updating the suite.'
+              : active
+                ? 'The suite update is already running.'
+                : plan?.blockReason || ''
+    const canUpdate = Boolean(plan) && !planLoading && !blockedBy
+
+    const counts = run.status?.counts ?? {}
+    const rows = run.status?.rows ?? []
+    const percent = rows.length
+        ? Math.round(rows.reduce((sum, row) => sum + Math.max(0, Math.min(100, Number(row.percent ?? 0))), 0) / rows.length)
+        : 0
+
+    const shownRows = (plan?.rows ?? []).filter((row) => row.state !== 'current')
+
+    return (
+        <section className="npu-stack" aria-label="AI Suites">
+            <SectionHeading
+                label="AI Suites"
+                description="AI suites installed on this instance and the newer compatible suite versions."
+                actions={
+                    <Button
+                        label="Refresh suites"
+                        variant="secondary"
+                        disabled={suites.loading || active}
+                        onClicked={() => {
+                            suites.reload()
+                            setPlanTick((tick) => tick + 1)
+                        }}
+                    />
+                }
+            />
+
+            {suites.loading && !suites.data ? (
+                <div className="npu-panel">
+                    <Loader label={'Loading AI suite information\u2026'} size="md" announceLabel />
+                </div>
+            ) : null}
+            {suites.error ? (
+                <ErrorNotice header="AI suites unavailable" message={suites.error} onRetry={suites.reload} />
+            ) : null}
+            {suites.data?.error ? (
+                <ErrorNotice status="warning" header="AI suite data is incomplete" message={suites.data.error} />
+            ) : null}
+            {suites.data && !suites.data.error && !list.length ? (
+                <EmptyState title="No AI suite installed" description="No installed suite configuration was found." />
+            ) : null}
+
+            {list.map((suite) => (
+                <div key={suite.installed.sysId} className="npu-banner">
+                    <DefinitionGrid
+                        items={[
+                            { term: 'Suite', value: suite.name || 'Unknown' },
+                            { term: 'Installed version', value: suite.installed.version || 'Unknown' },
+                            { term: 'Platform', value: suite.installed.platform || 'Unknown' },
+                            {
+                                term: 'Newer compatible versions',
+                                value: suite.updates.length ? String(suite.updates.length) : 'None',
+                            },
+                        ]}
+                    />
+                </div>
+            ))}
+
+            {suites.data && list.length && !candidates.length ? (
+                <Alert
+                    status="positive"
+                    header="AI suites are up to date"
+                    content={list
+                        .map((suite) => `${suite.name} ${suite.installed.version} is the newest compatible version.`)
+                        .join(' ')}
+                />
+            ) : null}
+
+            {candidates.length ? (
+                <div className="npu-stack npu-stack--tight">
+                    <div className="npu-row npu-row--between">
+                        <Select
+                            label="Target suite version"
+                            size="sm"
+                            selectedItem={targetId}
+                            disabled={active}
+                            items={candidates.map((candidate) => ({
+                                id: candidate.sysId,
+                                label: `${candidate.name} ${candidate.version}`,
+                                sublabel: `Platform ${candidate.platform || 'unknown'}`,
+                            }))}
+                            onSelectedItemSet={(event) => {
+                                const next = String(event.detail?.payload?.value ?? '')
+                                if (next) setTargetId(next)
+                            }}
+                        />
+                        <Button
+                            label={active ? 'Suite update running\u2026' : 'Update suite'}
+                            variant="primary"
+                            disabled={!canUpdate}
+                            tooltipContent={blockedBy || 'Update the installed member applications to this suite version.'}
+                            onClicked={() => setConfirmOpen(true)}
+                        />
+                    </div>
+
+                    {planLoading ? <Loader label={'Comparing suite members\u2026'} size="md" announceLabel /> : null}
+                    {planError ? (
+                        <ErrorNotice
+                            status="warning"
+                            header="Suite members unavailable"
+                            message={planError}
+                            onRetry={() => setPlanTick((tick) => tick + 1)}
+                        />
+                    ) : null}
+                    {plan && !planLoading ? (
+                        <>
+                            <p className="npu-muted">
+                                {`${plan.counts.installed} of ${plan.counts.members} suite member apps are installed: ${plan.counts.update} need an update, ${plan.counts.current} already match, ${plan.counts.downgrade} are newer (not downgraded), ${plan.counts.unavailable + plan.counts.blocked} cannot be updated. Apps not installed on this instance are ignored.`}
+                            </p>
+                            {plan.blockReason && !blockedBy.startsWith('Wait') ? (
+                                <Alert status="info" content={plan.blockReason} />
+                            ) : null}
+                            {shownRows.length ? (
+                                <div className="npu-table-wrap">
+                                    <table className="npu-table">
+                                        <caption className="npu-sr-only">
+                                            {`Installed applications of ${plan.suite.name} ${plan.suite.version} that differ from the suite version`}
+                                        </caption>
+                                        <thead>
+                                            <tr>
+                                                <th scope="col">Application</th>
+                                                <th scope="col">Installed to suite version</th>
+                                                <th scope="col">Action</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {shownRows.map((row) => (
+                                                <tr key={row.appId}>
+                                                    <th scope="row" style={{ fontWeight: 400 }}>
+                                                        {row.name}
+                                                        <br />
+                                                        <code className="npu-muted">{row.scope}</code>
+                                                    </th>
+                                                    <td>
+                                                        <VersionDelta
+                                                            current={row.current}
+                                                            target={row.requestedVersion || row.target}
+                                                        />
+                                                    </td>
+                                                    <td>
+                                                        <HighlightedValue
+                                                            label={STATE_META[row.state].label}
+                                                            color={STATE_META[row.state].color}
+                                                            variant="secondary"
+                                                            showIcon
+                                                        />
+                                                        {row.reason ? <p className="npu-muted">{row.reason}</p> : null}
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+                            ) : null}
+                        </>
+                    ) : null}
+                </div>
+            ) : null}
+
+            {run.phase === 'running' || run.phase === 'starting' ? (
+                <div className="npu-stack npu-stack--tight" aria-live="polite">
+                    <Alert
+                        status="info"
+                        header={run.phase === 'starting' ? 'Starting the suite update' : 'Suite update in progress'}
+                        content={
+                            run.phase === 'starting'
+                                ? 'Creating the batch and launching the install\u2026'
+                                : `${counts.complete ?? 0} of ${counts.total ?? rows.length} applications updated. ${run.message}`
+                        }
+                    />
+                    {run.phase === 'running' ? (
+                        <>
+                            <ProgressBar
+                                value={percent}
+                                max={100}
+                                size="sm"
+                                configAria={{ progressbar: { 'aria-label': `Suite update is ${percent}% complete` } }}
+                            />
+                            <div className="npu-row">
+                                <Button
+                                    label="Open in monitor"
+                                    variant="secondary"
+                                    onClicked={() => onOpenMonitor(run.sessionId)}
+                                />
+                            </div>
+                        </>
+                    ) : null}
+                </div>
+            ) : null}
+            {run.phase === 'done' ? (
+                <div className="npu-stack npu-stack--tight">
+                    <Alert status={(counts.failed ?? 0) > 0 ? 'warning' : 'positive'} content={run.message} />
+                    <div className="npu-row">
+                        <Button label="Open in monitor" variant="secondary" onClicked={() => onOpenMonitor(run.sessionId)} />
+                    </div>
+                </div>
+            ) : null}
+            {run.phase === 'error' ? <ErrorNotice header="Suite update failed to start" message={run.message} /> : null}
+
+            {plan ? (
+                <SuiteConfirmModal
+                    opened={confirmOpen}
+                    instanceName={instanceName}
+                    plan={plan}
+                    busy={run.phase === 'starting'}
+                    onCancel={() => {
+                        if (run.phase !== 'starting') setConfirmOpen(false)
+                    }}
+                    onConfirm={startSuite}
+                />
+            ) : null}
+        </section>
+    )
+}

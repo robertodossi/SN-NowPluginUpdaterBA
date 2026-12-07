@@ -10,6 +10,7 @@ import { DefinitionGrid, SectionHeading } from '../Bits'
 import { formatUtc } from '../../utils/format'
 import KpiCards from './KpiCards'
 import { runStoreSync } from '../../services/store-sync'
+import SuitePanel from './SuitePanel'
 
 type SyncState = { phase: 'idle' | 'running' | 'done' | 'error'; percent: number; message: string }
 
@@ -24,6 +25,7 @@ export default function HomeView({
     const [jumpError, setJumpError] = useState('')
     const [jumping, setJumping] = useState(false)
     const [sync, setSync] = useState<SyncState>({ phase: 'idle', percent: 0, message: '' })
+    const [suiteRunning, setSuiteRunning] = useState(false)
     const mounted = useRef(true)
 
     useEffect(() => {
@@ -95,9 +97,9 @@ export default function HomeView({
                         <Button
                             label={sync.phase === 'running' ? 'Syncing Store\u2026' : 'Sync with Store'}
                             variant="secondary"
-                            disabled={sync.phase === 'running' || installing > 0}
+                            disabled={sync.phase === 'running' || installing > 0 || suiteRunning}
                             tooltipContent={
-                                installing > 0
+                                installing > 0 || suiteRunning
                                     ? 'Wait for the running installs to finish before syncing with the Store.'
                                     : 'Refresh available versions from the ServiceNow Store (same as Sync in Application Manager).'
                             }
@@ -164,6 +166,15 @@ export default function HomeView({
                 onOpenUpdatable={onStartWizard}
                 onOpenInstalling={openRunningBatch}
                 installingBusy={jumping}
+            />
+
+            <SuitePanel
+                instanceName={info.instanceName || ''}
+                installing={installing}
+                syncRunning={sync.phase === 'running'}
+                onOpenMonitor={onOpenMonitor}
+                onFinished={home.reload}
+                onRunningChange={setSuiteRunning}
             />
 
             <p className="npu-muted">

@@ -505,6 +505,242 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         return JSON.stringify({ ok: true })
     },
 
+    /* ------------------------------------------------------------------ *
+     * AI Suites (sys_suite_config). Discovery is read-only; the suite batch
+     * is launched by the browser through the native App Manager batch API
+     * (POST /api/sn_appclient/v1/appmanager/product/install), exactly like the
+     * Upgrade Console, and its single execution tracker is bound to every
+     * install-log row of the batch through attachSuiteTracker().
+     * ------------------------------------------------------------------ */
+
+    /** Installed AI suites plus the newer compatible versions of each. */
+    getSuiteData: function () {
+        var denied = this._guard('getSuiteData')
+        if (denied) return denied
+
+        var out = { suites: [], error: null }
+        try {
+            out.suites = this._suiteOverview()
+        } catch (e) {
+            out.error = 'AI suite information unavailable: ' + e
+            gs.error(this.LOG + 'getSuiteData: ' + e)
+        }
+        return JSON.stringify(out)
+    },
+
+    /** Installed member apps of one suite version, current vs suite version. */
+    getSuitePlan: function () {
+        var denied = this._guard('getSuitePlan')
+        if (denied) return denied
+
+        var suiteId = this._sysId(this._param('suiteId'))
+        var out = { plan: null, error: null }
+        if (!suiteId) {
+            out.error = 'A valid suiteId is required.'
+            return JSON.stringify(out)
+        }
+        try {
+            out.plan = this._suitePlan(suiteId)
+            if (!out.plan) out.error = 'Suite configuration not found or not readable.'
+        } catch (e) {
+            out.error = 'Suite member list unavailable: ' + e
+            gs.error(this.LOG + 'getSuitePlan: ' + e)
+        }
+        return JSON.stringify(out)
+    },
+
+    /**
+     * One queued install-log row per suite member that needs an update (plus
+     * the extra dependencies the native resolver reported), grouped by a new
+     * session id, and the native batch install payload for them. Versions and
+     * app ids always come from the server-side suite plan / sys_app_version,
+     * never from the client.
+     */
+    createSuiteBatch: function () {
+        var denied = this._guard('createSuiteBatch')
+        if (denied) return denied
+
+        var out = { sessionId: '', rows: [], skipped: [], payload: null, busy: false, error: null }
+        var suiteId = this._sysId(this._param('suiteId'))
+        if (!suiteId) {
+            out.error = 'A valid suiteId is required.'
+            return JSON.stringify(out)
+        }
+        var plan = this._suitePlan(suiteId)
+        if (!plan) {
+            out.error = 'Suite configuration not found or not readable.'
+            return JSON.stringify(out)
+        }
+        if (plan.blockReason) {
+            out.error = plan.blockReason
+            return JSON.stringify(out)
+        }
+        var activity = this._installActivity('')
+        if (activity.running > 0) {
+            out.busy = true
+            out.error = 'Another application install is running on the instance (' + activity.summary + '). Try again when it finishes.'
+            return JSON.stringify(out)
+        }
+
+        var busy = this._busyAppIds()
+        var members = []
+        var memberIds = {}
+        for (var i = 0; i < plan.rows.length; i++) {
+            var row = plan.rows[i]
+            memberIds[row.appId] = true
+            if (row.state !== 'update') {
+                if (row.state !== 'current')
+                    out.skipped.push({ appId: row.appId, name: row.name, reason: row.reason })
+                continue
+            }
+            if (busy[row.appId]) {
+                out.skipped.push({ appId: row.appId, name: row.name, reason: 'Already being installed in an open batch row.' })
+                continue
+            }
+            members.push({
+                id: row.appId,
+                name: row.name,
+                scope: row.scope,
+                current: row.current,
+                target: row.requestedVersion || row.target,
+                category: row.category || '',
+                role: 'member',
+            })
+        }
+        if (!members.length) {
+            out.error = 'No installed member application of this suite needs an update.'
+            return JSON.stringify(out)
+        }
+
+        var deps = []
+        var requested = this._suiteDepList(this._param('dependencies'))
+        for (var d = 0; d < requested.length; d++) {
+            var dep = requested[d]
+            if (memberIds[dep.id]) continue
+            var resolved = this._suiteDepCheck(dep)
+            if (!resolved) continue /* already satisfied on the instance */
+            if (resolved.reason) {
+                out.skipped.push({ appId: dep.id, name: resolved.name, reason: resolved.reason })
+                continue
+            }
+            if (busy[dep.id]) {
+                out.skipped.push({ appId: dep.id, name: resolved.name, reason: 'Already being installed in an open batch row.' })
+                continue
+            }
+            memberIds[dep.id] = true
+            deps.push(resolved)
+        }
+
+        var sessionId = this._guid()
+        var user = gs.getUserID()
+        var category = this._truncate('AI Suite ' + plan.suite.name + ' ' + plan.suite.version, 100)
+        var all = deps.concat(members)
+        var packages = []
+        for (var k = 0; k < all.length && out.rows.length < this.ROW_CAP; k++) {
+            var item = all[k]
+            var log = new GlideRecord(this.LOG_TABLE)
+            log.initialize()
+            log.setValue('u_app_name', item.name)
+            log.setValue('u_app_scope', item.scope)
+            log.setValue('u_store_app_id', item.id)
+            log.setValue('u_product_category', category)
+            log.setValue('u_previous_version', item.current)
+            log.setValue('u_target_version', item.target)
+            log.setValue('u_status', 'queued')
+            log.setValue('u_percent_complete', 0)
+            log.setValue('u_session_id', sessionId)
+            log.setValue('u_triggered_by', user)
+            log.setValue(
+                'u_dependency_snapshot',
+                this._truncate(
+                    JSON.stringify({
+                        gc_id: suiteId,
+                        suite: plan.suite.name,
+                        suite_version: plan.suite.version,
+                        role: item.role,
+                    }),
+                    4000
+                )
+            )
+            var rowId = log.insert()
+            if (!rowId) {
+                out.skipped.push({ appId: item.id, name: item.name, reason: 'Could not create the install-log row.' })
+                continue
+            }
+            out.rows.push({
+                rowId: rowId,
+                appId: item.id,
+                name: item.name,
+                scope: item.scope,
+                current: item.current,
+                target: item.target,
+                role: item.role,
+            })
+            packages.push({
+                id: item.id,
+                type: 'application',
+                requested_version: String(item.target),
+                load_demo_data: false,
+                notes:
+                    (item.role === 'dependency'
+                        ? 'Dependency: '
+                        : packages.length === deps.length
+                          ? 'Parent Application: '
+                          : 'Sibling Application: ') + item.name,
+            })
+        }
+
+        var first = null
+        for (var f = 0; f < out.rows.length; f++)
+            if (out.rows[f].role === 'member') {
+                first = out.rows[f]
+                break
+            }
+        if (!first) {
+            out.error = 'No install-log row could be created for the suite members.'
+            return JSON.stringify(out)
+        }
+        out.sessionId = sessionId
+        out.payload = {
+            install_plan: {
+                packages: packages,
+                product_id: first.appId,
+                name: 'Suite Install for ' + first.name + ' ' + plan.suite.version,
+                notes: 'gc_id:' + suiteId,
+            },
+            type: 'application',
+        }
+        return JSON.stringify(out)
+    },
+
+    /** Bind the single batch tracker of a suite install to every queued row of its session. */
+    attachSuiteTracker: function () {
+        var denied = this._guard('attachSuiteTracker')
+        if (denied) return denied
+
+        var sessionId = this._sysId(this._param('sessionId'))
+        var progressId = this._sysId(this._param('progressId'))
+        if (!sessionId || !progressId)
+            return JSON.stringify({ ok: false, attached: 0, error: 'A valid sessionId and progressId are required.' })
+
+        var attached = 0
+        var now = this._nowString()
+        var gr = new GlideRecord(this.LOG_TABLE)
+        gr.addQuery('u_session_id', sessionId)
+        gr.addQuery('u_status', 'queued')
+        gr.setLimit(this.ROW_CAP)
+        gr.query()
+        while (gr.next()) {
+            gr.setValue('u_progress_id', progressId)
+            gr.setValue('u_status', 'installing')
+            if (!gr.getValue('u_started_at')) gr.setValue('u_started_at', now)
+            gr.setValue('u_error_message', 'Suite batch install started via Application Manager API.')
+            gr.update()
+            attached++
+        }
+        return JSON.stringify({ ok: attached > 0, attached: attached, error: attached ? null : 'No queued rows found for this batch.' })
+    },
+
     /** Cancel the rows of a batch that have not started yet. */
     cancelRemaining: function () {
         var denied = this._guard('cancelRemaining')
@@ -1059,6 +1295,307 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
     },
 
     /* ------------------------------------------------------------------ *
+     * AI Suites helpers
+     * ------------------------------------------------------------------ */
+
+    SUITE_CFG_CAP: 1000,
+    SUITE_MEMBER_CAP: 2000,
+    SUITE_DEP_CAP: 200,
+    SUITE_STALE_MS: 21600000 /* 6 hours: one batch tracker covers the whole suite */,
+
+    _suiteInfo: function (gr) {
+        return {
+            sysId: gr.getUniqueValue(),
+            name: gr.getValue('name') || '',
+            version: gr.getValue('version') || '',
+            platform: gr.getValue('platform') || '',
+            installed: this._bool(gr, 'installed'),
+            compatible: this._bool(gr, 'compatible'),
+        }
+    },
+
+    _isRcVersion: function (version) {
+        return /-rc/i.test(String(version || ''))
+    },
+
+    /** Numeric, segment-by-segment version compare: -1, 0 or 1. */
+    _cmpVersion: function (a, b) {
+        var pa = String(a || '').trim().split(/[.\-]/)
+        var pb = String(b || '').trim().split(/[.\-]/)
+        var n = Math.max(pa.length, pb.length)
+        for (var i = 0; i < n; i++) {
+            var x = pa[i] === undefined || pa[i] === '' ? '0' : pa[i]
+            var y = pb[i] === undefined || pb[i] === '' ? '0' : pb[i]
+            var nx = /^\d+$/.test(x)
+            var ny = /^\d+$/.test(y)
+            if (nx && ny) {
+                var diff = parseInt(x, 10) - parseInt(y, 10)
+                if (diff !== 0) return diff > 0 ? 1 : -1
+            } else if (x !== y) {
+                if (nx) return 1 /* release segment beats a qualifier (e.g. SNAPSHOT) */
+                if (ny) return -1
+                return x > y ? 1 : -1
+            }
+        }
+        return 0
+    },
+
+    _suiteOverview: function () {
+        var all = []
+        var gr = new GlideRecord(this.SUITE_TABLE)
+        gr.setLimit(this.SUITE_CFG_CAP)
+        gr.query()
+        while (gr.next()) all.push(this._suiteInfo(gr))
+
+        var byName = {}
+        var names = []
+        for (var i = 0; i < all.length; i++) {
+            var s = all[i]
+            if (!s.installed) continue
+            var current = byName[s.name]
+            if (!current) names.push(s.name)
+            if (!current || this._cmpVersion(s.version, current.version) > 0) byName[s.name] = s
+        }
+        names.sort()
+
+        var self = this
+        var suites = []
+        for (var j = 0; j < names.length; j++) {
+            var installed = byName[names[j]]
+            var updates = []
+            for (var k = 0; k < all.length; k++) {
+                var c = all[k]
+                if (c.name !== installed.name || !c.compatible || c.sysId === installed.sysId) continue
+                if (this._isRcVersion(c.version)) continue
+                if (this._cmpVersion(c.version, installed.version) <= 0) continue
+                updates.push(c)
+            }
+            updates.sort(function (a, b) {
+                return self._cmpVersion(b.version, a.version)
+            })
+            suites.push({ name: installed.name, installed: installed, updates: updates })
+        }
+        return suites
+    },
+
+    /** Why a suite config cannot be the target of an update ('' when it can). */
+    _suiteBlockReason: function (suite) {
+        if (!suite.compatible) return 'Suite ' + suite.version + ' is not compatible with this instance.'
+        if (this._isRcVersion(suite.version)) return 'Release-candidate suite versions are not offered.'
+        var gr = new GlideRecord(this.SUITE_TABLE)
+        gr.addQuery('name', suite.name)
+        gr.addQuery('installed', true)
+        gr.setLimit(50)
+        gr.query()
+        while (gr.next()) {
+            if (this._cmpVersion(suite.version, gr.getValue('version')) <= 0)
+                return 'Suite ' + suite.version + ' is not newer than the installed ' + (gr.getValue('version') || '') + '.'
+        }
+        return ''
+    },
+
+    /**
+     * Installed member apps of a suite version (sys_store_app active, matched
+     * by sys_suite_config_app_version_m2m.app_scope) and what the suite would
+     * do to each: update | current | downgrade (never done) | unavailable
+     * (suite version not in sys_app_version) | blocked (block_install).
+     */
+    _suitePlan: function (suiteId) {
+        var cfg = new GlideRecord(this.SUITE_TABLE)
+        if (!cfg.get(suiteId)) return null
+        var suite = this._suiteInfo(cfg)
+
+        var targets = {}
+        var scopes = []
+        var m2m = new GlideRecord(this.SUITE_M2M_TABLE)
+        m2m.addQuery('suite_config', suiteId)
+        m2m.setLimit(this.SUITE_MEMBER_CAP)
+        m2m.query()
+        while (m2m.next()) {
+            var scope = String(m2m.getValue('app_scope') || '').trim()
+            if (!this._isScope(scope) || targets[scope] !== undefined) continue
+            targets[scope] = String(m2m.getValue('app_version') || '').trim()
+            scopes.push(scope)
+        }
+
+        var installed = {}
+        for (var c = 0; c < scopes.length; c += 100) {
+            var store = new GlideRecord(this.STORE_TABLE)
+            store.addQuery('active', true)
+            store.addQuery('scope', 'IN', scopes.slice(c, c + 100).join(','))
+            store.setLimit(200)
+            store.query()
+            while (store.next()) {
+                installed[store.getValue('scope')] = {
+                    appId: store.getUniqueValue(),
+                    name: store.getValue('name') || store.getValue('scope'),
+                    version: store.getValue('version') || '',
+                    category: this._category(store.getValue('products')),
+                }
+            }
+        }
+
+        var rows = []
+        var notInstalled = 0
+        for (var i = 0; i < scopes.length; i++) {
+            var s = scopes[i]
+            var app = installed[s]
+            if (!app) {
+                notInstalled++
+                continue
+            }
+            var target = targets[s]
+            var cmp = this._cmpVersion(app.version, target)
+            rows.push({
+                appId: app.appId,
+                name: app.name,
+                scope: s,
+                current: app.version,
+                target: target,
+                requestedVersion: '',
+                category: app.category,
+                state: !target ? 'unavailable' : cmp < 0 ? 'update' : cmp > 0 ? 'downgrade' : 'current',
+                reason: !target
+                    ? 'The suite does not specify a version for this application.'
+                    : cmp > 0
+                      ? 'Installed version is newer than the suite version; it will not be downgraded.'
+                      : '',
+                dependencies: '',
+            })
+        }
+
+        /* The requested version must exist in sys_app_version for that app. */
+        var ids = []
+        for (var r = 0; r < rows.length; r++) if (rows[r].state === 'update') ids.push(rows[r].appId)
+        var versions = {}
+        for (var v = 0; v < ids.length; v += 100) {
+            var av = new GlideRecord(this.APP_VERSION_TABLE)
+            av.addQuery('source_app_id', 'IN', ids.slice(v, v + 100).join(','))
+            av.setLimit(5000)
+            av.query()
+            while (av.next()) {
+                var sid = String(av.getValue('source_app_id') || '')
+                if (!versions[sid]) versions[sid] = []
+                versions[sid].push({
+                    version: av.getValue('version') || '',
+                    blocked: this._bool(av, 'block_install'),
+                    blockMessage: av.getValue('block_message') || '',
+                    dependencies: av.getValue('dependencies') || '',
+                })
+            }
+        }
+        for (var u = 0; u < rows.length; u++) {
+            var row = rows[u]
+            if (row.state !== 'update') continue
+            var match = this._matchVersion(versions[row.appId] || [], row.target)
+            if (!match) {
+                row.state = 'unavailable'
+                row.reason =
+                    'Version ' + row.target + ' is not available on this instance. Run Sync with Store or check the entitlement.'
+                continue
+            }
+            if (match.blocked) {
+                row.state = 'blocked'
+                row.reason = match.blockMessage || 'Installation of version ' + match.version + ' is blocked.'
+                continue
+            }
+            row.requestedVersion = match.version
+            row.dependencies = match.dependencies
+        }
+
+        var order = { update: 0, unavailable: 1, blocked: 2, downgrade: 3, current: 4 }
+        rows.sort(function (a, b) {
+            if (order[a.state] !== order[b.state]) return order[a.state] - order[b.state]
+            return a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : 0
+        })
+
+        var counts = { members: scopes.length, installed: rows.length, notInstalled: notInstalled }
+        for (var key in order) if (Object.prototype.hasOwnProperty.call(order, key)) counts[key] = 0
+        for (var q = 0; q < rows.length; q++) counts[rows[q].state]++
+
+        var blockReason = this._suiteBlockReason(suite)
+        if (!blockReason && !counts.update) blockReason = 'No installed member application of this suite needs an update.'
+        return { suite: suite, rows: rows, counts: counts, blockReason: blockReason }
+    },
+
+    /** Exact version match, or the newest build of a -SNAPSHOT suite version. */
+    _matchVersion: function (list, target) {
+        var snapshot = /snapshot/i.test(target)
+        var base = snapshot ? String(target).replace(/[.\-]?snapshot.*$/i, '') : ''
+        var best = null
+        for (var i = 0; i < list.length; i++) {
+            var version = String(list[i].version || '')
+            if (version === target) return list[i]
+            if (snapshot && base && version.indexOf(base) === 0)
+                if (!best || this._cmpVersion(version, best.version) > 0) best = list[i]
+        }
+        return best
+    },
+
+    /** Parses the client-forwarded native dependency list: [{ id, version }]. */
+    _suiteDepList: function (raw) {
+        var out = []
+        if (!raw) return out
+        var parsed = null
+        try {
+            parsed = JSON.parse(String(raw))
+        } catch (e) {
+            return out
+        }
+        if (!parsed || !parsed.length) return out
+        var seen = {}
+        for (var i = 0; i < parsed.length && out.length < this.SUITE_DEP_CAP; i++) {
+            var item = parsed[i] || {}
+            var id = this._sysId(item.id)
+            var version = String(item.version || '').trim()
+            if (!id || seen[id] || !/^[0-9A-Za-z._\-]{1,40}$/.test(version)) continue
+            seen[id] = true
+            out.push({ id: id, version: version })
+        }
+        return out
+    },
+
+    /**
+     * Re-validates one dependency against sys_app_version. Returns null when
+     * the installed version already satisfies it, { reason } when it cannot be
+     * installed, otherwise the row/package description.
+     */
+    _suiteDepCheck: function (dep) {
+        var current = ''
+        var store = new GlideRecord(this.STORE_TABLE)
+        if (store.get(dep.id) && this._bool(store, 'active')) current = store.getValue('version') || ''
+        if (current && this._cmpVersion(current, dep.version) >= 0) return null
+
+        var av = new GlideRecord(this.APP_VERSION_TABLE)
+        av.addQuery('source_app_id', dep.id)
+        av.addQuery('version', dep.version)
+        av.setLimit(1)
+        av.query()
+        if (!av.next())
+            return {
+                name: current ? store.getValue('name') || dep.id : dep.id,
+                reason: 'Dependency version ' + dep.version + ' is not available on this instance.',
+            }
+        var name = av.getValue('name') || av.getValue('scope') || dep.id
+        if (this._bool(av, 'block_install'))
+            return { name: name, reason: av.getValue('block_message') || 'Installation of version ' + dep.version + ' is blocked.' }
+        return {
+            id: dep.id,
+            name: name,
+            scope: av.getValue('scope') || '',
+            current: current,
+            target: dep.version,
+            category: '',
+            role: 'dependency',
+            reason: '',
+        }
+    },
+
+    _isSuiteRow: function (gr) {
+        return String(gr.getValue('u_dependency_snapshot') || '').indexOf('"gc_id"') > -1
+    },
+
+    /* ------------------------------------------------------------------ *
      * Reconciliation
      * ------------------------------------------------------------------ */
 
@@ -1134,7 +1671,9 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
                     gr,
                     'failed',
                     tracker.percent,
-                    'Install did not finish within 2 hours; last reported progress ' +
+                    'Install did not finish within ' +
+                        Math.round(this._staleMs(gr) / 3600000) +
+                        ' hours; last reported progress ' +
                         tracker.percent +
                         '%' +
                         (tracker.message ? ' (' + tracker.message + ')' : '') +
@@ -1247,7 +1786,12 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
 
     _isStale: function (gr) {
         var base = gr.getValue('u_started_at') || gr.getValue('sys_created_on') || ''
-        return this._msSince(base) > this.STALE_MS
+        return this._msSince(base) > this._staleMs(gr)
+    },
+
+    /* Suite rows share one batch tracker for the whole suite, so they get a longer window. */
+    _staleMs: function (gr) {
+        return this._isSuiteRow(gr) ? this.SUITE_STALE_MS : this.STALE_MS
     },
 
     /* Queued row: stale only when neither it nor any row of its batch changed for STALE_MS. */
