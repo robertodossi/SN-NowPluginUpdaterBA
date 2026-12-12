@@ -506,6 +506,22 @@ body {
     padding-left: var(--npu-space-xl);
 }
 
+/* ---------- Export / move-to-instance instructions ---------- */
+.npu-export__subheading {
+    margin: var(--npu-space-sm) 0 0;
+    font-size: var(--now-static-font-size--md, 1rem);
+    color: var(--npu-color-text);
+}
+
+.npu-export__list {
+    margin: 0;
+    padding-left: var(--npu-space-xl);
+    display: flex;
+    flex-direction: column;
+    gap: var(--npu-space-xs);
+    color: var(--npu-color-text);
+}
+
 @media (max-width: 48rem) {
     .npu-page {
         padding: var(--npu-space-lg) var(--npu-space-sm);

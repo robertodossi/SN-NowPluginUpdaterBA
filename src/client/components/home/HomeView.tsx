@@ -11,6 +11,7 @@ import { formatUtc } from '../../utils/format'
 import KpiCards from './KpiCards'
 import { runStoreSync } from '../../services/store-sync'
 import SuitePanel from './SuitePanel'
+import ExportPanel from './ExportPanel'
 
 type SyncState = { phase: 'idle' | 'running' | 'done' | 'error'; percent: number; message: string }
 
@@ -188,6 +189,8 @@ export default function HomeView({
                 />
                 .
             </p>
+
+            <ExportPanel />
         </div>
     )
 }
