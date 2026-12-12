@@ -158,12 +158,17 @@ const trackerOf = (result: Record<string, any> | null): string => {
  * mode 'align' (experimental): alignAppId is the chosen not-installed suite
  * member; the server re-validates it and builds a batch tagged gc_id:<suite>
  * with the missing dependencies first and that app as the parent package.
+ *
+ * loadDemoData (opt-in, both modes): the server sets load_demo_data on each
+ * package of the single batch plan only when that app's target version ships
+ * demo data — no sequential install is needed.
  */
 export async function launchSuiteInstall(
     suiteId: string,
     dependencies: SuiteDependency[],
     mode: SuiteBatchMode = 'update',
     alignAppId = '',
+    loadDemoData = false,
 ): Promise<SuiteLaunch> {
     if (mode === 'align' && !SYS_ID.test(alignAppId)) {
         throw new Error('Choose the suite member application to install for Align suite.')
@@ -173,6 +178,7 @@ export async function launchSuiteInstall(
         dependencies.map(({ id, version }) => ({ id, version })),
         mode,
         mode === 'align' ? alignAppId : '',
+        loadDemoData,
     )
     if (!batch.sessionId || !batch.payload || !batch.rows?.length) {
         throw new Error(batch.error || 'The suite batch could not be created.')

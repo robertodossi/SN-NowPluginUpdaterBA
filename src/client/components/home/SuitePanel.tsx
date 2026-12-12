@@ -196,7 +196,7 @@ export default function SuitePanel({
         }
     }, [run.phase, run.sessionId])
 
-    const startSuite = async (dependencies: SuiteDependency[], alignAppId: string) => {
+    const startSuite = async (dependencies: SuiteDependency[], alignAppId: string, loadDemoData: boolean) => {
         if (!plan || active) return
         const mode: SuiteBatchMode = plan.alignOnly ? 'align' : 'update'
         const target = {
@@ -207,7 +207,13 @@ export default function SuitePanel({
         }
         setRun({ ...IDLE, ...target, phase: 'starting' })
         try {
-            const launch = await launchSuiteInstall(plan.suite.sysId, dependencies, mode, target.alignAppId)
+            const launch = await launchSuiteInstall(
+                plan.suite.sysId,
+                dependencies,
+                mode,
+                target.alignAppId,
+                loadDemoData,
+            )
             if (!mounted.current) return
             setConfirmOpen(false)
             const skipped = launch.batch.skipped?.length ?? 0

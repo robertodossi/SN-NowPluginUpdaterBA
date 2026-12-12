@@ -13,13 +13,13 @@
         "types": "now-sdk dependencies"
     },
     "dependencies": {
-        "react": "18.2.0",
-        "react-dom": "18.2.0",
+        "react": "19.3.1",
+        "react-dom": "19.3.1",
         "@servicenow/react-components": "0.1.8"
     },
     "devDependencies": {
-        "@servicenow/sdk": "4.14.4",
+        "@servicenow/sdk": "4.15.0",
         "@servicenow/glide": "27.0.5",
-        "@types/react": "18.3.12"
+        "@types/react": "19.3.3"
     }
 }

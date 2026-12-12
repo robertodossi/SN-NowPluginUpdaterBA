@@ -93,6 +93,10 @@ declare global {
                         table: 'sys_scope_privilege'
                         id: 'e55b7270c3cd1f505ebcb16bb001317d'
                     }
+                    fd4b4b1ec3855310cd5bf0bf050131d5: {
+                        table: 'sys_scope_privilege'
+                        id: 'fd4b4b1ec3855310cd5bf0bf050131d5'
+                    }
                     install_log_create_acl: {
                         table: 'sys_security_acl'
                         id: '8cdf3e0d06274b97b2283eb848cff2de'
@@ -264,6 +268,13 @@ declare global {
                         }
                     },
                     {
+                        table: 'sys_ux_lib_asset'
+                        id: '13be8d32be564f4f851c00e7d4fed649'
+                        key: {
+                            name: 'x_snc_now_plugin_u/vendor-react-dom--f2587a67'
+                        }
+                    },
+                    {
                         table: 'sys_choice'
                         id: '1542d8f5533040498edd061037487a54'
                         key: {
@@ -315,6 +326,14 @@ declare global {
                         id: '1b744d1009514cf0b3a0a80b9d37b007'
                         key: {
                             name: 'x_snc_now_plugin_u/main'
+                        }
+                    },
+                    {
+                        table: 'sn_glider_source_artifact_m2m'
+                        id: '2006021e2e7544e3a45ad271ebcb8921'
+                        key: {
+                            application_file: '13be8d32be564f4f851c00e7d4fed649'
+                            source_artifact: 'f47f4ee4597f4a09b65536a765cfc228'
                         }
                     },
                     {
@@ -556,6 +575,14 @@ declare global {
                         }
                     },
                     {
+                        table: 'sn_glider_source_artifact_m2m'
+                        id: '4a23da50cf5942659cc7ddcc2025385e'
+                        key: {
+                            application_file: '66364120ff124689960bd4fca6ebd200'
+                            source_artifact: 'f47f4ee4597f4a09b65536a765cfc228'
+                        }
+                    },
+                    {
                         table: 'sys_ui_element'
                         id: '4af9d7c36ac5474cac6d695ee82fd9ac'
                         key: {
@@ -626,6 +653,13 @@ declare global {
                         key: {
                             name: 'x_snc_now_plugin_u_install_log'
                             element: 'u_error_message'
+                        }
+                    },
+                    {
+                        table: 'sys_ux_lib_asset'
+                        id: '66364120ff124689960bd4fca6ebd200'
+                        key: {
+                            name: 'x_snc_now_plugin_u/vendor-react-dom--f2587a67.js.map'
                         }
                     },
                     {

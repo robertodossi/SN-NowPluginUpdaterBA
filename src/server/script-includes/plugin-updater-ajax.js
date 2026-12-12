@@ -587,7 +587,13 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             return JSON.stringify(out)
         }
 
-        if (this._param('mode') === 'align') return JSON.stringify(this._createAlignBatch(suiteId, plan, out))
+        /* Opt-in demo data: requested per package only when the app's suite
+           target version ships it (plan rows / candidates / dependency checks
+           already carry hasDemoData, so no per-row query is needed here). */
+        var loadDemoData = this._param('loadDemoData') === 'true'
+
+        if (this._param('mode') === 'align')
+            return JSON.stringify(this._createAlignBatch(suiteId, plan, out, loadDemoData))
         if (plan.alignOnly) {
             out.error = 'No installed member application of this suite needs an update. Use Align suite instead.'
             return JSON.stringify(out)
@@ -616,6 +622,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
                 target: row.requestedVersion || row.target,
                 category: row.category || '',
                 role: 'member',
+                hasDemoData: Boolean(row.hasDemoData),
             })
         }
         if (!members.length) {
@@ -649,6 +656,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         var packages = []
         for (var k = 0; k < all.length && out.rows.length < this.ROW_CAP; k++) {
             var item = all[k]
+            var demo = this._suiteDemo(loadDemoData, item.hasDemoData)
             var log = new GlideRecord(this.LOG_TABLE)
             log.initialize()
             log.setValue('u_app_name', item.name)
@@ -661,6 +669,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             log.setValue('u_percent_complete', 0)
             log.setValue('u_session_id', sessionId)
             log.setValue('u_triggered_by', user)
+            log.setValue('u_error_message', 'Queued for the suite batch install (' + demo.note + ').')
             log.setValue(
                 'u_dependency_snapshot',
                 this._truncate(
@@ -669,6 +678,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
                         suite: plan.suite.name,
                         suite_version: plan.suite.version,
                         role: item.role,
+                        demo_data: demo.flag,
                     }),
                     4000
                 )
@@ -686,12 +696,14 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
                 current: item.current,
                 target: item.target,
                 role: item.role,
+                hasDemoData: Boolean(item.hasDemoData),
+                demoData: demo.use,
             })
             packages.push({
                 id: item.id,
                 type: 'application',
                 requested_version: String(item.target),
-                load_demo_data: false,
+                load_demo_data: demo.use,
                 notes:
                     (item.role === 'dependency'
                         ? 'Dependency: '
@@ -742,14 +754,18 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         gr.setLimit(this.ROW_CAP)
         gr.query()
         while (gr.next()) {
+            var snap = this._rowSnapshot(gr)
+            var demoNote = snap ? this._demoNoteFor(snap.demo_data) : ''
             gr.setValue('u_progress_id', progressId)
             gr.setValue('u_status', 'installing')
             if (!gr.getValue('u_started_at')) gr.setValue('u_started_at', now)
             gr.setValue(
                 'u_error_message',
-                this._isAlignRow(gr)
-                    ? 'Experimental suite align batch started via Application Manager API.'
-                    : 'Suite batch install started via Application Manager API.'
+                (this._isAlignRow(gr)
+                    ? 'Experimental suite align batch started via Application Manager API'
+                    : 'Suite batch install started via Application Manager API') +
+                    (demoNote ? ' (' + demoNote + ')' : '') +
+                    '.'
             )
             gr.update()
             attached++
@@ -982,6 +998,24 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             gs.warn(this.LOG + '_appHasDemoData: ' + e)
             return false
         }
+    },
+
+    /**
+     * Suite batches: demo data for one package. use = requested AND the target
+     * version ships it; flag is stored in the row snapshot (yes|unavailable|no).
+     */
+    _suiteDemo: function (requested, available) {
+        var use = Boolean(requested && available)
+        var flag = use ? 'yes' : requested ? 'unavailable' : 'no'
+        return { use: use, flag: flag, note: this._demoNoteFor(flag) }
+    },
+
+    /** Same wording as startInstall() uses on the install-log row. */
+    _demoNoteFor: function (flag) {
+        if (flag === 'yes') return 'demo data: yes'
+        if (flag === 'unavailable') return 'demo data: not available for this app - installed without it'
+        if (flag === 'no') return 'demo data: no'
+        return ''
     },
 
     _installedCount: function () {
@@ -1447,6 +1481,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
                     name: store.getValue('name') || store.getValue('scope'),
                     version: store.getValue('version') || '',
                     category: this._category(store.getValue('products')),
+                    storeDemo: this._storeHasDemo(store.getValue('demo_data')),
                 }
             }
         }
@@ -1549,6 +1584,27 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
                         ', and no not-installed member app of the suite is available to tag the suite install. The suite will be registered with the next suite version that contains an update.'
             } else blockReason = 'No installed member application of this suite needs an update.'
         }
+
+        /* Demo data at the suite version: ONE batched sys_app_version read for
+           every member row and align candidate (keys = sys_store_app sys_id =
+           sys_app_version.source_app_id). Installed rows also fall back to the
+           sys_store_app demo_data flag, like the wizard does. */
+        var demoTargets = {}
+        for (var dm = 0; dm < rows.length; dm++) {
+            var demoVersion = rows[dm].requestedVersion || rows[dm].target
+            if (rows[dm].appId && demoVersion) demoTargets[rows[dm].appId] = demoVersion
+        }
+        for (var dc = 0; dc < alignCandidates.length; dc++)
+            if (alignCandidates[dc].appId && !demoTargets[alignCandidates[dc].appId])
+                demoTargets[alignCandidates[dc].appId] = alignCandidates[dc].version
+        var shipped = this._versionsWithDemo(demoTargets)
+        for (var dr = 0; dr < rows.length; dr++) {
+            var inst = installed[rows[dr].scope]
+            rows[dr].hasDemoData = Boolean(shipped[rows[dr].appId] || (inst && inst.storeDemo))
+        }
+        for (var da = 0; da < alignCandidates.length; da++)
+            alignCandidates[da].hasDemoData = Boolean(shipped[alignCandidates[da].appId])
+
         return {
             suite: suite,
             rows: rows,
@@ -1717,6 +1773,10 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             category: '',
             role: 'dependency',
             reason: '',
+            /* Demo data at the requested version (same row, no extra query); installed record as fallback. */
+            hasDemoData:
+                String(av.getValue('demo_data') || '') === 'has_demo_data' ||
+                Boolean(current && this._storeHasDemo(store.getValue('demo_data'))),
         }
     },
 
@@ -1747,8 +1807,10 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
      * not-installed suite member (sysparm_align_app). `out` is the
      * createSuiteBatch result shell. Everything is re-validated against the
      * freshly computed plan; nothing but the candidate id comes from the client.
+     * loadDemoData (opt-in): demo data is requested per package only when that
+     * app's target version ships it (candidate / dependency hasDemoData).
      */
-    _createAlignBatch: function (suiteId, plan, out) {
+    _createAlignBatch: function (suiteId, plan, out, loadDemoData) {
         if (!plan.alignOnly || !plan.alignCandidates || !plan.alignCandidates.length) {
             out.error =
                 plan.counts && plan.counts.update
@@ -1804,7 +1866,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         var user = gs.getUserID()
         var category = this._truncate('AI Suite align ' + plan.suite.name + ' ' + plan.suite.version, 100)
         var self = this
-        var insertRow = function (item) {
+        var insertRow = function (item, demo) {
             var log = new GlideRecord(self.LOG_TABLE)
             log.initialize()
             log.setValue('u_app_name', item.name)
@@ -1817,6 +1879,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             log.setValue('u_percent_complete', 0)
             log.setValue('u_session_id', sessionId)
             log.setValue('u_triggered_by', user)
+            log.setValue('u_error_message', 'Queued for the suite align batch (' + demo.note + ').')
             log.setValue(
                 'u_dependency_snapshot',
                 self._truncate(
@@ -1826,6 +1889,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
                         suite_version: plan.suite.version,
                         installed_suite_version: plan.installedVersion || '',
                         role: item.role,
+                        demo_data: demo.flag,
                     }),
                     4000
                 )
@@ -1841,8 +1905,10 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             current: '',
             target: String(align.version),
             role: 'align',
+            hasDemoData: Boolean(align.hasDemoData),
         }
-        var anchorRowId = insertRow(anchor)
+        var anchorDemo = this._suiteDemo(loadDemoData, anchor.hasDemoData)
+        var anchorRowId = insertRow(anchor, anchorDemo)
         if (!anchorRowId) {
             out.error = 'Could not create the install-log row for the align batch.'
             return out
@@ -1851,7 +1917,8 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         var packages = []
         for (var k = 0; k < deps.length && out.rows.length < this.ROW_CAP - 1; k++) {
             var item = deps[k]
-            var rowId = insertRow(item)
+            var demo = this._suiteDemo(loadDemoData, item.hasDemoData)
+            var rowId = insertRow(item, demo)
             if (!rowId) {
                 out.skipped.push({ appId: item.id, name: item.name, reason: 'Could not create the install-log row.' })
                 continue
@@ -1864,12 +1931,14 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
                 current: item.current,
                 target: item.target,
                 role: 'dependency',
+                hasDemoData: Boolean(item.hasDemoData),
+                demoData: demo.use,
             })
             packages.push({
                 id: item.id,
                 type: 'application',
                 requested_version: String(item.target),
-                load_demo_data: false,
+                load_demo_data: demo.use,
                 notes: 'Dependency: ' + item.name,
             })
         }
@@ -1881,12 +1950,14 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             current: '',
             target: anchor.target,
             role: 'align',
+            hasDemoData: anchor.hasDemoData,
+            demoData: anchorDemo.use,
         })
         packages.push({
             id: anchor.id,
             type: 'application',
             requested_version: anchor.target,
-            load_demo_data: false,
+            load_demo_data: anchorDemo.use,
             notes: 'Parent Application: ' + anchor.name,
         })
 

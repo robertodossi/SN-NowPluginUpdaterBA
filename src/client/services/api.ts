@@ -197,6 +197,8 @@ export interface SuiteMember {
     reason: string
     /** Target-version manifest dependencies ("scope:version,..."), for the native resolver. */
     dependencies: string
+    /** The suite target version (or installed record) ships demo data — computed server-side. */
+    hasDemoData?: boolean
 }
 
 export interface SuitePlan {
@@ -227,6 +229,8 @@ export interface SuiteAlignCandidate {
     version: string
     /** Target-version manifest dependencies ("scope:version,..."), for the native resolver. */
     dependencies?: string
+    /** The suite version of this app ships demo data — computed server-side. */
+    hasDemoData?: boolean
 }
 
 export type SuiteBatchMode = 'update' | 'align'
@@ -249,7 +253,11 @@ export interface SuiteInstallPayload {
 
 export interface CreateSuiteBatchResult {
     sessionId: string
-    rows?: (BatchRow & { role?: 'member' | 'dependency' | 'align' })[]
+    rows?: (BatchRow & {
+        role?: 'member' | 'dependency' | 'align'
+        /** Demo data was requested for this package (opt-in AND shipped by its target version). */
+        demoData?: boolean
+    })[]
     skipped?: { appId: string; name: string; reason: string }[]
     payload?: SuiteInstallPayload | null
     busy?: boolean
@@ -268,6 +276,8 @@ export const createSuiteBatch = (
     mode: SuiteBatchMode = 'update',
     /** Align mode only: appId of the chosen alignCandidate (sent as sysparm_align_app). */
     alignAppId = '',
+    /** Opt-in: request demo data for every package whose target version ships it. */
+    loadDemoData = false,
 ) =>
     callJson<CreateSuiteBatchResult>(
         'createSuiteBatch',
@@ -275,6 +285,7 @@ export const createSuiteBatch = (
             suiteId,
             dependencies: JSON.stringify(dependencies),
             mode,
+            loadDemoData: loadDemoData ? 'true' : 'false',
             ...(mode === 'align' ? { align_app: alignAppId } : {}),
         },
         WRITE_TIMEOUT,
