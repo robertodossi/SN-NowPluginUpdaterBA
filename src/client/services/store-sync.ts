@@ -1,5 +1,14 @@
 import { messageOf } from './ajax'
 import { SessionExpiredError } from './installer'
+import { isRemoteTarget, withTargetLock } from './target'
+import {
+    RemoteUnreachableError,
+    errorDetail,
+    parseBody,
+    unwrapResult,
+    viaProxy,
+    type RestOutcome,
+} from './rest-transport'
 
 /**
  * Store sync, driven exactly like the native Application Manager "Sync" button:
@@ -7,6 +16,9 @@ import { SessionExpiredError } from './installer'
  * signed-in admin's session (same pattern as the CICD install call). The
  * platform runs the sync in its own background worker and returns a tracker
  * id, which is then polled until it completes. Nothing is written by this app.
+ *
+ * When a remote target instance is selected, the same calls go through the
+ * server-side proxy (remoteRest ops sync_trigger / sync_status).
  */
 const ENDPOINT = '/api/sn_appclient/v1/appmanager/sync_apps'
 const REQUEST_TIMEOUT = 60_000
@@ -29,7 +41,8 @@ export interface StoreSyncHooks {
 
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
 
-async function callSync<T>(params: Record<string, string>): Promise<T> {
+/** Local path: unchanged direct fetch under the admin's session. */
+async function fetchSync(params: Record<string, string>): Promise<RestOutcome> {
     const query = new URLSearchParams(params).toString()
     const controller = new AbortController()
     const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT)
@@ -51,22 +64,38 @@ async function callSync<T>(params: Record<string, string>): Promise<T> {
     if (response.status === 401) throw new SessionExpiredError()
 
     const text = await response.text()
-    let payload: unknown = null
+    return { status: response.status, payload: parseBody(text), text }
+}
+
+/** Remote path: server-side proxy; 401 becomes RemoteAuthError inside viaProxy. */
+async function proxySync(trackerId?: string): Promise<RestOutcome> {
     try {
-        payload = text ? JSON.parse(text) : null
-    } catch {
-        payload = null
+        return trackerId ? await viaProxy('sync_status', { tracker_id: trackerId }) : await viaProxy('sync_trigger')
+    } catch (error) {
+        if (error instanceof RemoteUnreachableError) {
+            throw new Error(`Could not reach the Store sync API on the remote instance: ${error.message}`)
+        }
+        throw error
     }
-    if (!response.ok) {
-        const detail = payload as { error?: { message?: string; detail?: string } } | null
+}
+
+/** Shared downstream handling for both transports. */
+async function callSync<T>(trackerId?: string): Promise<T> {
+    const outcome = isRemoteTarget()
+        ? await proxySync(trackerId)
+        : await fetchSync(
+              trackerId
+                  ? { request_type: 'get_apps_sync_status', tracker_id: trackerId }
+                  : { request_type: 'trigger_apps_sync' },
+          )
+    if (outcome.status < 200 || outcome.status >= 300) {
         const reason =
-            response.status === 403
+            outcome.status === 403
                 ? 'You are not allowed to run a Store sync (the snc_internal and admin roles are required).'
-                : detail?.error?.message || detail?.error?.detail || text.slice(0, 300) || `HTTP ${response.status}`
-        throw new Error(`Store sync request failed (HTTP ${response.status}): ${reason}`)
+                : errorDetail(outcome)
+        throw new Error(`Store sync request failed (HTTP ${outcome.status}): ${reason}`)
     }
-    const envelope = payload as { result?: T } | null
-    return ((envelope && 'result' in envelope ? envelope.result : payload) ?? {}) as T
+    return unwrapResult<T>(outcome.payload)
 }
 
 const percentOf = (value: unknown) => {
@@ -75,8 +104,12 @@ const percentOf = (value: unknown) => {
 }
 
 /** Starts a Store sync and resolves when the platform reports it complete. */
-export async function runStoreSync(hooks: StoreSyncHooks): Promise<StoreSyncStatus> {
-    const started = await callSync<{ trackerId?: string }>({ request_type: 'trigger_apps_sync' })
+export function runStoreSync(hooks: StoreSyncHooks): Promise<StoreSyncStatus> {
+    return withTargetLock('A Store sync is running.', () => runStoreSyncLocked(hooks))
+}
+
+async function runStoreSyncLocked(hooks: StoreSyncHooks): Promise<StoreSyncStatus> {
+    const started = await callSync<{ trackerId?: string }>()
     const trackerId = String(started?.trackerId ?? '').trim()
     if (!trackerId) throw new Error('The platform did not return a tracker id for the Store sync.')
 
@@ -86,10 +119,7 @@ export async function runStoreSync(hooks: StoreSyncHooks): Promise<StoreSyncStat
     for (;;) {
         await sleep(POLL_MS)
         if (hooks.isAborted()) return {}
-        const status = await callSync<StoreSyncStatus>({
-            request_type: 'get_apps_sync_status',
-            tracker_id: trackerId,
-        })
+        const status = await callSync<StoreSyncStatus>(trackerId)
         if (status?.isComplete) {
             hooks.onProgress(100)
             if (status.errorMessage) throw new Error(`The Store sync finished with an error: ${status.errorMessage}`)

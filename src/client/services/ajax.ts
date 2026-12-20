@@ -9,6 +9,8 @@
  * Pages do not always load it) the same request is issued against the standard
  * `xmlhttp.do` processor endpoint, which is exactly what GlideAjax posts to.
  */
+import { getTarget } from './target'
+
 const PROCESSOR = 'x_snc_now_plugin_u.PluginUpdaterAjax'
 const SCOPE = 'x_snc_now_plugin_u'
 
@@ -21,6 +23,14 @@ export class AjaxError extends Error {
         super(message)
         this.name = 'AjaxError'
         this.retryable = retryable
+    }
+}
+
+/** The selected remote target instance is invalid, inactive or unreachable. */
+export class TargetError extends AjaxError {
+    constructor(message: string) {
+        super(message, false)
+        this.name = 'TargetError'
     }
 }
 
@@ -47,7 +57,13 @@ async function viaFetch(method: string, params: AjaxParams, timeoutMs: number): 
             sysparm_scope: SCOPE,
             sysparm_name: method,
         })
-        Object.keys(params).forEach((key) => body.set(`sysparm_${key}`, params[key]))
+        Object.keys(params).forEach((key) => {
+            // Never let a caller parameter override the processor / scope / method selectors.
+            if (key === 'name' || key === 'processor' || key === 'scope' || key === 'ck') {
+                throw new AjaxError(`Reserved AJAX parameter "${key}" used by "${method}".`, false)
+            }
+            body.set(`sysparm_${key}`, params[key])
+        })
         if (token) body.set('sysparm_ck', token)
 
         const response = await fetch('/xmlhttp.do', {
@@ -91,7 +107,12 @@ export async function callJson<T>(
     // package_private scoped script include resolves (GlideAjax on a direct UI
     // Page posts as the global scope and gets HTTP 404), and it surfaces HTTP
     // errors instead of silently never invoking a callback.
-    const raw = await viaFetch(method, params, timeoutMs)
+    // Every call targets the selected instance unless the caller pins one
+    // explicitly (instance management always passes instance: '' = local).
+    const withTarget: AjaxParams = Object.prototype.hasOwnProperty.call(params, 'instance')
+        ? params
+        : { ...params, instance: getTarget() }
+    const raw = await viaFetch(method, withTarget, timeoutMs)
 
     if (!raw) throw new AjaxError(`"${method}" returned an empty response. Try again.`)
 
@@ -102,6 +123,10 @@ export async function callJson<T>(
         throw new AjaxError(`"${method}" returned a response this page could not read.`)
     }
     const data = parsed as Record<string, unknown> | null
+    if (data && data.targetError) {
+        const detail = typeof data.error === 'string' && data.error ? data.error : 'the instance record could not be used.'
+        throw new TargetError(`Target instance unavailable: ${detail}`)
+    }
     if (data && typeof data.error === 'string' && data.error && Object.keys(data).length === 1) {
         // Covers the "Not authorized: the admin role is required." shape.
         throw new AjaxError(data.error, false)

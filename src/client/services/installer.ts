@@ -7,8 +7,21 @@ import {
     startInstall,
     type BatchRow,
 } from './api'
-import { AjaxError, messageOf } from './ajax'
+import { AjaxError, TargetError, messageOf } from './ajax'
 import { extractProgressId } from './progress-id'
+import { isRemoteTarget, withTargetLock } from './target'
+import {
+    RemoteAuthError,
+    RemoteUnreachableError,
+    errorDetail,
+    parseBody,
+    viaProxy,
+    type RestOutcome,
+} from './rest-transport'
+
+/** Errors that make every further row fail the same way: stop the whole launch. */
+const isFatalLaunchError = (error: unknown) =>
+    error instanceof SessionExpiredError || error instanceof RemoteAuthError || error instanceof TargetError
 
 /**
  * Sequential install launcher.
@@ -99,7 +112,22 @@ export const isSequential = (rows: BatchRow[], options: LaunchOptions) =>
 
 const sleep = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
 
-async function postInstall(row: BatchRow): Promise<StartedInstall> {
+/** Remote path: CICD install through the server-side proxy (same downstream handling). */
+async function proxyInstall(row: BatchRow): Promise<RestOutcome> {
+    try {
+        return await viaProxy('cicd_install', { sys_id: row.appId, version: row.target })
+    } catch (error) {
+        if (error instanceof RemoteUnreachableError) {
+            const message = `Could not reach the install API on the remote instance: ${error.message}`
+            if (error.retryable || TRANSIENT.test(error.message)) throw new TransientInstallError(message)
+            throw new Error(message)
+        }
+        throw error
+    }
+}
+
+/** Local path: unchanged direct fetch under the admin's session. */
+async function fetchInstall(row: BatchRow): Promise<RestOutcome> {
     const token = window.g_ck ?? ''
     const url =
         `/api/sn_cicd/app_repo/install?sys_id=${encodeURIComponent(row.appId)}` +
@@ -127,19 +155,21 @@ async function postInstall(row: BatchRow): Promise<StartedInstall> {
     if (response.status === 401) throw new SessionExpiredError()
 
     const text = await response.text()
-    let payload: unknown = null
-    try {
-        payload = text ? JSON.parse(text) : null
-    } catch {
-        payload = null
-    }
+    return { status: response.status, payload: parseBody(text), text }
+}
 
-    if (!response.ok) {
-        const detail = payload as { error?: { message?: string; detail?: string }; status?: string } | null
-        const detailText =
-            detail?.error?.message || detail?.error?.detail || text.slice(0, 300) || `HTTP ${response.status}`
-        const message = `Install request failed (HTTP ${response.status}): ${detailText}`
-        if (response.status >= 500 || response.status === 429 || TRANSIENT.test(detailText)) {
+async function postInstall(row: BatchRow): Promise<StartedInstall> {
+    const outcome = isRemoteTarget() ? await proxyInstall(row) : await fetchInstall(row)
+    const { status, payload } = outcome
+
+    if (status < 200 || status >= 300) {
+        const detailText = errorDetail(outcome)
+        const message = `Install request failed (HTTP ${status}): ${
+            status === 403 && isRemoteTarget()
+                ? `${detailText} (the user needs the admin / sn_cicd.sys_ci_automation role on the target instance)`
+                : detailText
+        }`
+        if (status >= 500 || status === 429 || TRANSIENT.test(detailText)) {
             throw new TransientInstallError(message)
         }
         throw new Error(message)
@@ -381,8 +411,8 @@ async function launchSequential(rows: BatchRow[], hooks: LaunchHooks, options: L
             await runSequentialRow(row, hooks, options)
         } catch (error) {
             if (error instanceof AbortedError) return
-            if (error instanceof SessionExpiredError) {
-                hooks.onFatal(error.message)
+            if (isFatalLaunchError(error)) {
+                hooks.onFatal(messageOf(error))
                 return
             }
             if (error instanceof WaitCapError) {
@@ -411,7 +441,12 @@ async function launchSequential(rows: BatchRow[], hooks: LaunchHooks, options: L
 }
 
 /** Launches every row in order. Resolves once the loop has finished or stopped. */
-export async function launchBatch(rows: BatchRow[], hooks: LaunchHooks, options: LaunchOptions = {}): Promise<void> {
+export function launchBatch(rows: BatchRow[], hooks: LaunchHooks, options: LaunchOptions = {}): Promise<void> {
+    // Rows belong to the selected target: keep it fixed until the loop has finished.
+    return withTargetLock('A batch launch is running.', () => launchBatchLocked(rows, hooks, options))
+}
+
+async function launchBatchLocked(rows: BatchRow[], hooks: LaunchHooks, options: LaunchOptions): Promise<void> {
     if (isSequential(rows, options)) return launchSequential(rows, hooks, options)
     for (const row of rows) {
         if (hooks.isAborted()) return
@@ -432,8 +467,8 @@ export async function launchBatch(rows: BatchRow[], hooks: LaunchHooks, options:
                 : requestNote
             hooks.onRowState(row.rowId, 'installing', `Install accepted — tracking progress server-side.${doneNote}`)
         } catch (error) {
-            if (error instanceof SessionExpiredError) {
-                hooks.onFatal(error.message)
+            if (isFatalLaunchError(error)) {
+                hooks.onFatal(messageOf(error))
                 return
             }
             const message = messageOf(error)

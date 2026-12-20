@@ -10,6 +10,15 @@ export interface InstanceInfo {
     lastUpgraded?: string
     lastStoreSync?: string
     installsRunning?: number
+    /** Which instance the data comes from (local = where the app is installed). */
+    target?: TargetInfo
+}
+
+export interface TargetInfo {
+    mode: 'local' | 'remote'
+    instanceId: string
+    name: string
+    url: string
 }
 
 export interface UpdatableApp {
@@ -297,6 +306,113 @@ export const attachSuiteTracker = (sessionId: string, progressId: string) =>
         { sessionId, progressId },
         READ_TIMEOUT,
     )
+
+/* ---------- Remote target instances ---------- */
+
+export interface RemoteInstance {
+    sysId: string
+    name: string
+    url: string
+    username: string
+    /** Boolean, or the 'true'/'false' string the platform stores. */
+    active: boolean | string
+    lastTestStatus?: string
+    lastTestMessage?: string
+    lastTestedOn?: string
+    /** A password is stored (it is never returned). */
+    hasPassword?: boolean
+}
+
+export const isInstanceActive = (instance: RemoteInstance) =>
+    instance.active === true || String(instance.active) === 'true'
+
+/** Instance management always runs on the local instance (instance: ''). */
+const LOCAL = { instance: '' }
+
+export const listInstances = () =>
+    callJson<{ instances?: RemoteInstance[]; error?: string | null }>('listInstances', { ...LOCAL })
+
+export interface SaveInstanceInput {
+    /** Omit to create a new record. */
+    instanceId?: string
+    name: string
+    url: string
+    username: string
+    /** On update, '' keeps the stored password. */
+    password: string
+    active?: boolean
+}
+
+export const saveInstance = (input: SaveInstanceInput) =>
+    callJson<{ ok?: boolean; instance?: RemoteInstance | null; error?: string | null }>(
+        'saveInstance',
+        {
+            ...LOCAL,
+            ...(input.instanceId ? { instance_id: input.instanceId } : {}),
+            instance_name: input.name,
+            url: input.url,
+            username: input.username,
+            password: input.password,
+            ...(input.active === undefined ? {} : { active: input.active ? 'true' : 'false' }),
+        },
+        WRITE_TIMEOUT,
+    )
+
+export const deleteInstance = (instanceId: string) =>
+    callJson<{ ok?: boolean; error?: string | null }>(
+        'deleteInstance',
+        { ...LOCAL, instance_id: instanceId },
+        WRITE_TIMEOUT,
+    )
+
+/** Explicit admin request to show the stored password of a saved instance. */
+export const revealInstancePassword = (instanceId: string) =>
+    callJson<{ ok?: boolean; password?: string; error?: string | null }>(
+        'revealInstancePassword',
+        { ...LOCAL, instance_id: instanceId },
+        WRITE_TIMEOUT,
+    )
+
+export interface TestInstanceInput {
+    /** Saved record to test (or whose stored password is reused when password is empty). */
+    instanceId?: string
+    url?: string
+    username?: string
+    password?: string
+}
+
+export const testInstance = (input: TestInstanceInput) =>
+    callJson<{
+        ok?: boolean
+        instanceName?: string
+        message?: string
+        error?: string | null
+    }>(
+        'testInstance',
+        {
+            ...LOCAL,
+            ...(input.instanceId ? { instance_id: input.instanceId } : {}),
+            ...(input.url !== undefined ? { url: input.url } : {}),
+            ...(input.username !== undefined ? { username: input.username } : {}),
+            ...(input.password !== undefined ? { password: input.password } : {}),
+        },
+        WRITE_TIMEOUT,
+    )
+
+export type RemoteRestOp = 'sync_trigger' | 'sync_status' | 'cicd_install' | 'batch_dependencies' | 'product_install'
+
+export interface RemoteRestResult {
+    ok?: boolean
+    /** HTTP status returned by the remote instance (0/absent = not reached). */
+    status?: number
+    /** Full remote JSON envelope, e.g. { result: {...} }. */
+    body?: unknown
+    error?: string | null
+}
+
+/** Server-side proxy for the platform REST calls when a remote target is selected (instance auto-added). */
+export const remoteRest = (op: RemoteRestOp, args: Record<string, unknown> = {}) =>
+    callJson<RemoteRestResult>('remoteRest', { op, args: JSON.stringify(args) }, WRITE_TIMEOUT)
 
 export const cancelRemaining = (sessionId: string) =>
     callJson<{ cancelled?: number; stillQueued?: number; error?: string }>(

@@ -10,6 +10,7 @@ import { DefinitionGrid, SectionHeading } from '../Bits'
 import { formatUtc } from '../../utils/format'
 import KpiCards from './KpiCards'
 import { runStoreSync } from '../../services/store-sync'
+import { setTargetLock } from '../../services/target'
 import SuitePanel from './SuitePanel'
 import ExportPanel from './ExportPanel'
 
@@ -35,6 +36,12 @@ export default function HomeView({
             mounted.current = false
         }
     }, [])
+
+    // Keep the target fixed while a suite install is being prepared / started from this view.
+    useEffect(() => {
+        setTargetLock('home-suite', suiteRunning ? 'A suite install is starting.' : '')
+        return () => setTargetLock('home-suite', '')
+    }, [suiteRunning])
 
     const syncStore = async () => {
         if (sync.phase === 'running') return
@@ -86,12 +93,18 @@ export default function HomeView({
     const inFlight = appData.inFlight ?? []
     const upToDate = Number(appData.appsUpToDate ?? 0)
     const installing = Number(info.installsRunning ?? inFlight.length ?? 0)
+    const remote = info.target?.mode === 'remote'
+    const remoteBase = remote && info.target?.url ? info.target.url.replace(/\/+$/, '') : ''
 
     return (
         <div className="npu-stack">
             <SectionHeading
                 label="Overview"
-                description="Store application updates available on this instance."
+                description={
+                    remote
+                        ? `Store application updates available on the remote instance ${info.target?.name || info.instanceName || ''}.`
+                        : 'Store application updates available on this instance.'
+                }
                 actions={
                     <>
                         <Button label="Start wizard" variant="primary" onClicked={onStartWizard} />
@@ -150,6 +163,12 @@ export default function HomeView({
                 <DefinitionGrid
                     items={[
                         { term: 'Instance', value: info.instanceName || 'Unknown' },
+                        {
+                            term: 'Target',
+                            value: remote
+                                ? `Remote: ${info.target?.name || 'saved instance'}${info.target?.url ? ` (${info.target.url})` : ''}`
+                                : 'Local (this instance)',
+                        },
                         { term: 'Release', value: info.versionLabel || 'Unknown' },
                         { term: 'Data centre', value: info.dataCenter || 'Unknown' },
                         { term: 'Database', value: info.dbType || 'Unknown' },
@@ -183,7 +202,7 @@ export default function HomeView({
                 also available in the native{' '}
                 <TextLink
                     label="Application Manager"
-                    href="/now/nav/ui/classic/params/target/%24addonstore.do"
+                    href={`${remoteBase}/now/nav/ui/classic/params/target/%24addonstore.do`}
                     opensWindow
                     underlined
                 />

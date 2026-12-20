@@ -8,7 +8,17 @@ import {
     type CreateSuiteBatchResult,
     type SuiteBatchMode,
     type SuitePlan,
+    type RemoteRestOp,
 } from './api'
+import { isRemoteTarget, withTargetLock } from './target'
+import {
+    RemoteUnreachableError,
+    errorDetail,
+    parseBody,
+    unwrapResult,
+    viaProxy,
+    type RestOutcome,
+} from './rest-transport'
 
 /**
  * AI suite update, driven exactly like the native Upgrade Console
@@ -37,7 +47,40 @@ export interface SuiteLaunch {
     batch: CreateSuiteBatchResult
 }
 
+/** Remote proxy op for each App Manager path this module posts to. */
+const REMOTE_OPS: Record<string, RemoteRestOp> = {
+    '/batch/dependencies?targetRelease=false': 'batch_dependencies',
+    '/product/install': 'product_install',
+}
+
 async function appManagerPost<T>(path: string, body: unknown, label: string): Promise<T> {
+    const outcome = isRemoteTarget() ? await proxyPost(path, body, label) : await fetchPost(path, body, label)
+    if (outcome.status < 200 || outcome.status >= 300) {
+        const reason =
+            outcome.status === 403
+                ? 'You are not allowed to use the App Manager API (the snc_internal and admin roles are required).'
+                : errorDetail(outcome)
+        throw new Error(`${label} request failed (HTTP ${outcome.status}): ${reason}`)
+    }
+    return unwrapResult<T>(outcome.payload)
+}
+
+/** Remote path: server-side proxy; 401 becomes RemoteAuthError inside viaProxy. */
+async function proxyPost(path: string, body: unknown, label: string): Promise<RestOutcome> {
+    const op = REMOTE_OPS[path]
+    if (!op) throw new Error(`The ${label} call is not supported on a remote instance.`)
+    try {
+        return await viaProxy(op, { body })
+    } catch (error) {
+        if (error instanceof RemoteUnreachableError) {
+            throw new Error(`Could not reach the ${label} API on the remote instance: ${error.message}`)
+        }
+        throw error
+    }
+}
+
+/** Local path: unchanged direct fetch under the admin's session. */
+async function fetchPost(path: string, body: unknown, label: string): Promise<RestOutcome> {
     const controller = new AbortController()
     const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT)
     let response: Response
@@ -63,22 +106,7 @@ async function appManagerPost<T>(path: string, body: unknown, label: string): Pr
     if (response.status === 401) throw new SessionExpiredError()
 
     const text = await response.text()
-    let payload: unknown = null
-    try {
-        payload = text ? JSON.parse(text) : null
-    } catch {
-        payload = null
-    }
-    if (!response.ok) {
-        const detail = payload as { error?: { message?: string; detail?: string } } | null
-        const reason =
-            response.status === 403
-                ? 'You are not allowed to use the App Manager API (the snc_internal and admin roles are required).'
-                : detail?.error?.message || detail?.error?.detail || text.slice(0, 300) || `HTTP ${response.status}`
-        throw new Error(`${label} request failed (HTTP ${response.status}): ${reason}`)
-    }
-    const envelope = payload as { result?: T } | null
-    return ((envelope && 'result' in envelope ? envelope.result : payload) ?? {}) as T
+    return { status: response.status, payload: parseBody(text), text }
 }
 
 /** Members that will be updated, in the shape the native resolver expects. */
@@ -163,12 +191,25 @@ const trackerOf = (result: Record<string, any> | null): string => {
  * package of the single batch plan only when that app's target version ships
  * demo data — no sequential install is needed.
  */
-export async function launchSuiteInstall(
+export function launchSuiteInstall(
     suiteId: string,
     dependencies: SuiteDependency[],
     mode: SuiteBatchMode = 'update',
     alignAppId = '',
     loadDemoData = false,
+): Promise<SuiteLaunch> {
+    // The batch rows and the native install must land on the same target.
+    return withTargetLock('A suite install is starting.', () =>
+        launchSuiteInstallLocked(suiteId, dependencies, mode, alignAppId, loadDemoData),
+    )
+}
+
+async function launchSuiteInstallLocked(
+    suiteId: string,
+    dependencies: SuiteDependency[],
+    mode: SuiteBatchMode,
+    alignAppId: string,
+    loadDemoData: boolean,
 ): Promise<SuiteLaunch> {
     if (mode === 'align' && !SYS_ID.test(alignAppId)) {
         throw new Error('Choose the suite member application to install for Align suite.')

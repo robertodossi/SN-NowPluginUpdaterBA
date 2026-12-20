@@ -20,6 +20,6 @@
     "devDependencies": {
         "@servicenow/sdk": "4.15.0",
         "@servicenow/glide": "27.0.5",
-        "@types/react": "19.3.3"
+        "@types/react": "19.3.4"
     }
 }

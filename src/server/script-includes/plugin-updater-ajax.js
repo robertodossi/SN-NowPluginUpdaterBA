@@ -40,6 +40,193 @@ var NPU_AJAX_BASE = (function () {
     return AbstractAjaxProcessor
 })()
 
+/*
+ * NPURemoteRecord — read-only GlideRecord look-alike backed by the REMOTE
+ * target's Table API (raw values, no reference links). Implements only the
+ * subset PluginUpdaterAjax uses on platform tables: addQuery (=, !=, IN,
+ * STARTSWITH, CONTAINS, >=, <=, >, <) with addOrCondition, addEncodedQuery,
+ * orderBy / orderByDesc, setLimit, query, next, hasNext, get(id) /
+ * get(field, value), getValue (string or null), getUniqueValue, getRowCount.
+ * Transport / auth errors throw, like an unreadable table would.
+ * Date-time comparisons (>=, <=, >, <) are applied on the raw UTC values
+ * after the fetch (single page, the callers order by that date descending).
+ * sys_store_app is the exception: it is NOT read through the Table API (its
+ * ws_access is false by default -> HTTP 403) but from the App Manager API
+ * (PluginUpdaterAjax._storeAppRows), filtered / sorted in memory.
+ */
+function NPURemoteRecord(ajax, table) {
+    this._ajax = ajax
+    this._table = table
+    this._parts = []
+    this._filters = []
+    this._orders = []
+    this._limit = 0
+    this._rows = []
+    this._index = -1
+    this._row = null
+}
+
+NPURemoteRecord.OPS = {
+    '=': '=',
+    '!=': '!=',
+    IN: 'IN',
+    STARTSWITH: 'STARTSWITH',
+    CONTAINS: 'LIKE',
+    '>=': '>=',
+    '<=': '<=',
+    '>': '>',
+    '<': '<',
+}
+NPURemoteRecord.DATE_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/
+
+NPURemoteRecord.prototype = {
+    _args: function (args) {
+        return args.length >= 3 ? [args[0], String(args[1]), args[2]] : [args[0], '=', args[1]]
+    },
+
+    _segment: function (field, op, value) {
+        var o = NPURemoteRecord.OPS[String(op).toUpperCase()]
+        if (!o) throw new Error('Unsupported remote query operator: ' + op)
+        if (!/^[A-Za-z0-9_.]{1,80}$/.test(String(field || ''))) throw new Error('Invalid remote query field: ' + field)
+        var v = value === null || value === undefined ? '' : String(value)
+        return field + o + v.replace(/\^/g, '^^')
+    },
+
+    addQuery: function () {
+        var a = this._args(arguments)
+        var op = a[1].toUpperCase()
+        var v = a[2] === null || a[2] === undefined ? '' : String(a[2])
+        if ((op === '>=' || op === '<=' || op === '>' || op === '<') && NPURemoteRecord.DATE_RE.test(v)) {
+            if (!/^[A-Za-z0-9_]{1,80}$/.test(String(a[0] || ''))) throw new Error('Invalid remote query field: ' + a[0])
+            this._filters.push({ field: String(a[0]), op: op, value: v })
+            return new NPURemoteCondition(this, -1)
+        }
+        this._parts.push(this._segment(a[0], op, v))
+        return new NPURemoteCondition(this, this._parts.length - 1)
+    },
+
+    addEncodedQuery: function (query) {
+        if (query) this._parts.push(String(query))
+    },
+
+    orderBy: function (field) {
+        this._orders.push('ORDERBY' + field)
+    },
+
+    orderByDesc: function (field) {
+        this._orders.push('ORDERBYDESC' + field)
+    },
+
+    setLimit: function (limit) {
+        var n = parseInt(limit, 10)
+        this._limit = isNaN(n) || n < 0 ? 0 : n
+    },
+
+    _encoded: function () {
+        return this._parts.concat(this._orders).join('^')
+    },
+
+    _match: function (row) {
+        for (var i = 0; i < this._filters.length; i++) {
+            var f = this._filters[i]
+            var v = this._ajax._restValue(row[f.field])
+            if (!v) return false
+            if (f.op === '>=' && !(v >= f.value)) return false
+            if (f.op === '<=' && !(v <= f.value)) return false
+            if (f.op === '>' && !(v > f.value)) return false
+            if (f.op === '<' && !(v < f.value)) return false
+        }
+        return true
+    },
+
+    query: function () {
+        if (this._table === this._ajax.STORE_TABLE) {
+            /* sys_store_app: not readable through the remote Table API (ws_access=false
+               by default) -> in-memory evaluation over the App Manager dataset. */
+            var all = this._ajax._storeAppQuery(this._parts, this._orders, this._limit)
+            var kept = []
+            for (var s = 0; s < all.length; s++) if (this._match(all[s])) kept.push(all[s])
+            this._rows = kept
+            this._index = -1
+            this._row = null
+            return
+        }
+        var cap = this._limit > 0 ? this._limit : this._ajax.REMOTE_ROW_CAP
+        var page = this._ajax.REMOTE_PAGE_SIZE
+        var q = this._encoded()
+        var rows = []
+        var offset = 0
+        while (rows.length < cap) {
+            var size = Math.min(page, cap - rows.length)
+            var batch = this._ajax._restTable(this._table, q, '', size, offset)
+            for (var i = 0; i < batch.length; i++) if (this._match(batch[i])) rows.push(batch[i])
+            /* Date filters: one page only (newest-first prefix, see header). */
+            if (this._filters.length || batch.length < size) break
+            offset += batch.length
+        }
+        this._rows = rows
+        this._index = -1
+        this._row = null
+    },
+
+    next: function () {
+        this._index++
+        if (this._index < this._rows.length) {
+            this._row = this._rows[this._index]
+            return true
+        }
+        this._row = null
+        return false
+    },
+
+    hasNext: function () {
+        return this._index + 1 < this._rows.length
+    },
+
+    getRowCount: function () {
+        return this._rows.length
+    },
+
+    get: function (a, b) {
+        var field = arguments.length >= 2 ? a : 'sys_id'
+        var value = arguments.length >= 2 ? b : a
+        if (value === null || value === undefined || String(value) === '') return false
+        this._parts = [this._segment(field, '=', value)]
+        this._filters = []
+        this._orders = []
+        this._limit = 1
+        this.query()
+        return this.next()
+    },
+
+    getValue: function (field) {
+        if (!this._row) return null
+        if (field === 'dependencies' && this._table === this._ajax.STORE_TABLE && this._row.dependencies === undefined)
+            this._row.dependencies = this._ajax._storeAppDependencies(this._row)
+        var v = this._ajax._restValue(this._row[field])
+        return v === '' ? null : v
+    },
+
+    getUniqueValue: function () {
+        return this.getValue('sys_id')
+    },
+}
+
+/** Returned by NPURemoteRecord.addQuery; addOrCondition builds ^OR segments. */
+function NPURemoteCondition(record, index) {
+    this._record = record
+    this._index = index
+}
+
+NPURemoteCondition.prototype = {
+    addOrCondition: function () {
+        if (this._index < 0) throw new Error('addOrCondition is not supported on a date comparison (remote).')
+        var a = this._record._args(arguments)
+        this._record._parts[this._index] += '^OR' + this._record._segment(a[0], a[1], a[2])
+        return this
+    },
+}
+
 var PluginUpdaterAjax = Class.create()
 
 PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
@@ -54,6 +241,27 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
     SUITE_M2M_TABLE: 'sys_suite_config_app_version_m2m',
     UPGRADE_TABLE: 'sys_upgrade_history',
     CLUSTER_TABLE: 'sys_cluster_state',
+    PROPERTY_TABLE: 'sys_properties',
+
+    /* Saved remote target instances (always read LOCALLY). */
+    INSTANCE_TABLE: 'x_snc_now_plugin_u_instance',
+    REMOTE_PAGE_SIZE: 1000,
+    REMOTE_ROW_CAP: 10000 /* hard cap for remote queries without setLimit */,
+    REST_TIMEOUT_MS: 60000,
+    REST_LONG_TIMEOUT_MS: 120000,
+    /* Remote sys_store_app source (scripted REST, POST body {}; tab_context=installed|updates). */
+    APPMANAGER_APPS_PATH: '/api/sn_appclient/v1/appmanager/apps',
+    /* sys_store_app fields the App Manager dataset can answer (anything else in a remote query throws). */
+    STORE_REMOTE_FIELDS:
+        'sys_id,name,scope,vendor,short_description,version,assigned_version,latest_version,update_available,' +
+        'contains_plugins,optional_apps_available,products,active,is_store_app,hide_on_ui,sys_class_name,' +
+        'demo_data,dependencies,install_date,update_date,sys_updated_on',
+    STORE_REMOTE_BOOLS: 'active,is_store_app,hide_on_ui,update_available,contains_plugins',
+    /* { targetKey: { rows } | { error } } — App Manager dataset, once per AJAX request and target. */
+    _storeCache: null,
+    REST_BODY_CAP: 500000 /* max chars of a client-forwarded remoteRest body */,
+    /* Current target: null = this instance, else { id, url, username, password, name }. */
+    _target: null,
 
     /* Same set the native Application Manager shows: active, not hidden,
        a Store app, excluding platform plugin rows, with an update available. */
@@ -174,8 +382,15 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
                 out.skipped.push({ appId: id, name: '', reason: 'Batch row cap of ' + this.ROW_CAP + ' reached.' })
                 continue
             }
-            var app = new GlideRecord(this.STORE_TABLE)
-            if (!app.get(id)) {
+            var app = this._gr(this.STORE_TABLE)
+            var found = false
+            try {
+                found = app.get(id)
+            } catch (ge) {
+                out.skipped.push({ appId: id, name: '', reason: 'Store application record unreadable: ' + ge })
+                continue
+            }
+            if (!found) {
                 out.skipped.push({ appId: id, name: '', reason: 'Store application record not found or not readable.' })
                 continue
             }
@@ -211,6 +426,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             row.setValue('u_session_id', sessionId)
             row.setValue('u_triggered_by', user)
             row.setValue('u_dependency_snapshot', this._snapshot(scope, current))
+            row.setValue('u_target_instance', this._targetId())
             var rowId = row.insert()
             if (!rowId) {
                 out.skipped.push({ appId: id, name: name, reason: 'Could not create the install-log row.' })
@@ -291,6 +507,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         var order = []
         var map = {}
         var gr = new GlideRecord(this.LOG_TABLE)
+        gr.addEncodedQuery(this._targetQuery())
         gr.orderByDesc('sys_created_on')
         gr.setLimit(this.ROW_CAP * 4)
         gr.query()
@@ -348,6 +565,8 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         var status = gr.getValue('u_status')
         if (status !== 'queued' && status !== 'installing')
             return JSON.stringify({ ok: false, error: 'Row is already ' + status + '.' })
+        var mismatch = this._rowTargetMismatch(gr)
+        if (mismatch) return JSON.stringify({ ok: false, error: mismatch })
 
         gr.setValue('u_progress_id', progressId)
         gr.setValue('u_status', 'installing')
@@ -375,6 +594,8 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         if (!gr.get(rowId)) return JSON.stringify({ ok: false, error: 'Install log row not found.' })
         var status = gr.getValue('u_status')
         if (status !== 'queued') return JSON.stringify({ ok: false, error: 'Row is already ' + status + '.' })
+        var mismatch = this._rowTargetMismatch(gr)
+        if (mismatch) return JSON.stringify({ ok: false, error: mismatch })
 
         var appId = this._sysId(gr.getValue('u_store_app_id'))
         var version = String(gr.getValue('u_target_version') || '').trim()
@@ -399,8 +620,13 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
            without it and say so on the row. */
         var demoAvailable = false
         if (loadDemoData) {
-            var storeApp = new GlideRecord(this.STORE_TABLE)
-            demoAvailable = storeApp.get(appId) ? this._appHasDemoData(storeApp, version) : false
+            var storeApp = this._gr(this.STORE_TABLE)
+            try {
+                demoAvailable = storeApp.get(appId) ? this._appHasDemoData(storeApp, version) : false
+            } catch (de) {
+                gs.warn(this.LOG + 'startInstall demo-data check: ' + de)
+                demoAvailable = false
+            }
         }
         var useDemoData = loadDemoData && demoAvailable
         var demoNote = useDemoData
@@ -410,7 +636,15 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
               : 'demo data: no'
 
         var trackerId = ''
-        try {
+        if (this._target) {
+            /* Remote target: same native batch API the suite path uses, one package. */
+            var remote = this._remoteInstall(appId, version, useDemoData, gr.getValue('u_app_name') || appId)
+            if (remote.error) {
+                gs.error(this.LOG + 'startInstall ' + rowId + ' (remote ' + this._target.name + '): ' + remote.error)
+                return JSON.stringify({ ok: false, error: 'The install could not be started: ' + remote.error })
+            }
+            trackerId = remote.trackerId
+        } else try {
             var result = new sn_appclient.AppUpgrader().installAndUpdateApps({
                 app_id: appId,
                 version: version,
@@ -571,7 +805,14 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             out.error = 'A valid suiteId is required.'
             return JSON.stringify(out)
         }
-        var plan = this._suitePlan(suiteId)
+        var plan = null
+        try {
+            plan = this._suitePlan(suiteId)
+        } catch (pe) {
+            out.error = 'Suite member list unavailable: ' + pe
+            gs.error(this.LOG + 'createSuiteBatch: ' + pe)
+            return JSON.stringify(out)
+        }
         if (!plan) {
             out.error = 'Suite configuration not found or not readable.'
             return JSON.stringify(out)
@@ -635,7 +876,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         for (var d = 0; d < requested.length; d++) {
             var dep = requested[d]
             if (memberIds[dep.id]) continue
-            var resolved = this._suiteDepCheck(dep)
+            var resolved = this._suiteDepCheckSafe(dep)
             if (!resolved) continue /* already satisfied on the instance */
             if (resolved.reason) {
                 out.skipped.push({ appId: dep.id, name: resolved.name, reason: resolved.reason })
@@ -670,6 +911,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             log.setValue('u_session_id', sessionId)
             log.setValue('u_triggered_by', user)
             log.setValue('u_error_message', 'Queued for the suite batch install (' + demo.note + ').')
+            log.setValue('u_target_instance', this._targetId())
             log.setValue(
                 'u_dependency_snapshot',
                 this._truncate(
@@ -751,6 +993,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         var gr = new GlideRecord(this.LOG_TABLE)
         gr.addQuery('u_session_id', sessionId)
         gr.addQuery('u_status', 'queued')
+        gr.addEncodedQuery(this._targetQuery())
         gr.setLimit(this.ROW_CAP)
         gr.query()
         while (gr.next()) {
@@ -829,13 +1072,332 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
     },
 
     /* ------------------------------------------------------------------ *
+     * Remote target instances (x_snc_now_plugin_u_instance, always local).
+     * Passwords are write-only: never returned, never logged.
+     * ------------------------------------------------------------------ */
+
+    /** Saved target instances. */
+    listInstances: function () {
+        var denied = this._guard('listInstances')
+        if (denied) return denied
+
+        var out = { instances: [], error: null }
+        try {
+            var gr = new GlideRecord(this.INSTANCE_TABLE)
+            gr.orderBy('u_name')
+            gr.setLimit(200)
+            gr.query()
+            while (gr.next()) out.instances.push(this._instanceJson(gr))
+        } catch (e) {
+            out.error = 'Target instances unavailable: ' + e
+            gs.error(this.LOG + 'listInstances: ' + e)
+        }
+        return JSON.stringify(out)
+    },
+
+    /**
+     * Create (no instance_id) or update (valid instance_id) a target instance.
+     * Params: instance_id, name, url, username, password (update: empty =
+     * keep the stored one), active (optional 'true' | 'false').
+     */
+    saveInstance: function () {
+        var denied = this._guard('saveInstance')
+        if (denied) return denied
+
+        var out = { ok: false, instance: null, error: null }
+        var rawId = this._param('instance_id')
+        var id = this._sysId(rawId)
+        /* NOT 'name': sysparm_name is the AJAX method selector. */
+        var name = String(this._param('instance_name') || '').trim()
+        var url = this._normalizeUrl(this._param('url'))
+        var username = String(this._param('username') || '').trim()
+        var password = this._param('password')
+        var active = this._param('active')
+
+        if (rawId && !id) out.error = 'Invalid instance_id.'
+        else if (!name || name.length > 100) out.error = 'Name is required (1-100 characters).'
+        else if (!url) out.error = 'The URL must be an https:// address, e.g. https://myinstance.service-now.com.'
+        else if (!username || username.length > 100) out.error = 'Username is required (max 100 characters).'
+        else if (password.length > 255) out.error = 'The password is too long (max 255 characters).'
+        else if (!id && !password) out.error = 'A password is required for a new target instance.'
+        if (out.error) return JSON.stringify(out)
+
+        try {
+            var gr = new GlideRecord(this.INSTANCE_TABLE)
+            var isNew = !id
+            if (isNew) {
+                gr.initialize()
+                gr.setValue('u_active', true)
+            } else if (!gr.get(id)) {
+                out.error = 'Target instance not found.'
+                return JSON.stringify(out)
+            }
+            var connectionChanged =
+                isNew ||
+                Boolean(password) ||
+                (gr.getValue('u_url') || '') !== url ||
+                (gr.getValue('u_username') || '') !== username
+            gr.setValue('u_name', name)
+            gr.setValue('u_url', url)
+            gr.setValue('u_username', username)
+            if (active === 'true' || active === 'false') gr.setValue('u_active', active === 'true')
+            /* password2: setDisplayValue stores the clear text encrypted. */
+            if (password) gr.u_password.setDisplayValue(password)
+            if (!isNew && connectionChanged) {
+                gr.setValue('u_last_test_status', '')
+                gr.setValue('u_last_test_message', '')
+                gr.setValue('u_last_tested_on', '')
+            }
+            var savedId = isNew ? gr.insert() : gr.update()
+            if (!savedId) {
+                out.error = 'Could not save the target instance.'
+                return JSON.stringify(out)
+            }
+            var fresh = new GlideRecord(this.INSTANCE_TABLE)
+            if (fresh.get(isNew ? savedId : id)) out.instance = this._instanceJson(fresh)
+            out.ok = true
+        } catch (e) {
+            out.error = 'Could not save the target instance: ' + e
+            gs.error(this.LOG + 'saveInstance: ' + e)
+        }
+        return JSON.stringify(out)
+    },
+
+    /** Delete a target instance; refused while open install-log rows reference it. */
+    deleteInstance: function () {
+        var denied = this._guard('deleteInstance')
+        if (denied) return denied
+
+        var id = this._sysId(this._param('instance_id'))
+        if (!id) return JSON.stringify({ ok: false, error: 'A valid instance_id is required.' })
+        try {
+            var gr = new GlideRecord(this.INSTANCE_TABLE)
+            if (!gr.get(id)) return JSON.stringify({ ok: false, error: 'Target instance not found.' })
+            var open = new GlideRecord(this.LOG_TABLE)
+            open.addQuery('u_target_instance', id)
+            open.addEncodedQuery('u_statusIN' + this.OPEN_STATUSES)
+            open.setLimit(1)
+            open.query()
+            if (open.next())
+                return JSON.stringify({
+                    ok: false,
+                    error: 'The target instance still has queued / installing / in-progress install-log rows. Wait for them to finish or cancel them first.',
+                })
+            if (!gr.deleteRecord()) return JSON.stringify({ ok: false, error: 'Could not delete the target instance.' })
+            return JSON.stringify({ ok: true, error: null })
+        } catch (e) {
+            gs.error(this.LOG + 'deleteInstance: ' + e)
+            return JSON.stringify({ ok: false, error: 'Could not delete the target instance: ' + e })
+        }
+    },
+
+    /**
+     * Read-only App Manager API check for testInstance (uses this._target).
+     * -> { ok, updates, error }. Never changes anything on the remote instance.
+     */
+    _appManagerProbe: function () {
+        var res = this._rest('POST', this.APPMANAGER_APPS_PATH + '?tab_context=updates', null, {}, this.REST_LONG_TIMEOUT_MS)
+        if (res.error) return { ok: false, updates: 0, status: res.status, error: res.error }
+        var apps = res.body && res.body.result && res.body.result.apps
+        if (!apps || apps.length === undefined)
+            return { ok: false, updates: 0, status: res.status, error: 'Unexpected App Manager API response (' + this._truncate(res.text, 200) + ').' }
+        return { ok: true, updates: apps.length, status: res.status, error: null }
+    },
+
+    /**
+     * Reveal the stored password of a saved target instance, on explicit admin
+     * request from the "Show password" control. Never logged.
+     */
+    revealInstancePassword: function () {
+        var denied = this._guard('revealInstancePassword')
+        if (denied) return denied
+        var id = this._sysId(this._param('instance_id'))
+        if (!id) return JSON.stringify({ ok: false, password: '', error: 'A valid instance_id is required.' })
+        try {
+            var gr = new GlideRecord(this.INSTANCE_TABLE)
+            if (!gr.get(id)) return JSON.stringify({ ok: false, password: '', error: 'Target instance not found.' })
+            var pwd = String(gr.u_password.getDecryptedValue() || '')
+            return JSON.stringify({ ok: true, password: pwd, error: null })
+        } catch (e) {
+            gs.error(this.LOG + 'revealInstancePassword failed for ' + id)
+            return JSON.stringify({ ok: false, password: '', error: 'Could not read the saved password.' })
+        }
+    },
+
+    /**
+     * Connection test. Either instance_id alone (saved record), or url +
+     * username + password (unsaved values; with instance_id an empty password
+     * reuses the stored one). With a valid instance_id the outcome is stored
+     * on the record (u_last_test_*).
+     */
+    testInstance: function () {
+        var denied = this._guard('testInstance')
+        if (denied) return denied
+
+        var out = { ok: false, instanceName: '', message: '', error: null }
+        var rawId = this._param('instance_id')
+        var id = this._sysId(rawId)
+        if (rawId && !id) {
+            out.error = 'Invalid instance_id.'
+            return JSON.stringify(out)
+        }
+
+        var cfg = null
+        var rawUrl = this._param('url')
+        if (rawUrl) {
+            var url = this._normalizeUrl(rawUrl)
+            var username = String(this._param('username') || '').trim()
+            var password = this._param('password')
+            if (!password && id) {
+                var stored = this._loadInstance(id, true)
+                if (stored && !stored.error) password = stored.password
+            }
+            if (!url) out.error = 'The URL must be an https:// address, e.g. https://myinstance.service-now.com.'
+            else if (!username) out.error = 'Username is required.'
+            else if (!password) out.error = 'A password is required to test the connection.'
+            else cfg = { id: id, url: url, username: username, password: password, name: this._hostOf(url) }
+        } else if (id) {
+            cfg = this._loadInstance(id, true)
+            if (!cfg) out.error = 'Target instance not found.'
+            else if (cfg.error) {
+                out.error = cfg.error
+                cfg = null
+            }
+        } else out.error = 'Provide instance_id, or url, username and password.'
+
+        if (cfg) {
+            var saved = this._target
+            this._target = cfg
+            try {
+                var probe = this._probeTarget()
+                out.ok = probe.ok
+                out.instanceName = probe.instanceName
+                out.message = probe.message
+                out.error = probe.error
+                if (probe.ok) {
+                    var am = this._appManagerProbe()
+                    if (am.ok) out.message += ' App Manager API reachable (' + am.updates + ' update' + (am.updates === 1 ? '' : 's') + ' available).'
+                    else if (am.status === 401 || am.status === 403)
+                        out.message +=
+                            ' WARNING: the App Manager API (/api/sn_appclient/v1/appmanager/apps) refused the request (HTTP ' + am.status + '). The remote user needs the roles admin and snc_internal to list Store applications.'
+                    else out.message += ' WARNING: the App Manager API is not reachable: ' + am.error
+                }
+            } catch (e) {
+                out.ok = false
+                out.error = 'Connection test failed: ' + e
+            }
+            this._target = saved
+        }
+
+        if (id) {
+            try {
+                var gr = new GlideRecord(this.INSTANCE_TABLE)
+                if (gr.get(id)) {
+                    gr.setValue('u_last_test_status', out.ok ? 'ok' : 'failed')
+                    gr.setValue('u_last_test_message', this._truncate(out.ok ? out.message : out.error || out.message, 1000))
+                    gr.setValue('u_last_tested_on', this._nowString())
+                    gr.update()
+                }
+            } catch (se) {
+                gs.warn(this.LOG + 'testInstance store result: ' + se)
+            }
+        }
+        return JSON.stringify(out)
+    },
+
+    /**
+     * Allowlisted REST operations against the REMOTE target, for the calls
+     * the browser makes directly against its own instance in local mode.
+     * Params: sysparm_instance (required, remote), sysparm_op, sysparm_args
+     * (JSON). Returns { ok, status, body (remote JSON envelope), error }.
+     */
+    remoteRest: function () {
+        var denied = this._guard('remoteRest')
+        if (denied) return denied
+
+        var out = { ok: false, status: 0, body: null, error: null }
+        if (!this._target) {
+            out.error = 'remoteRest requires a remote target instance (sysparm_instance).'
+            return JSON.stringify(out)
+        }
+        var op = String(this._param('op') || '')
+        var args = {}
+        var rawArgs = this._param('args')
+        if (rawArgs) {
+            try {
+                args = JSON.parse(rawArgs) || {}
+            } catch (pe) {
+                out.error = 'sysparm_args is not valid JSON.'
+                return JSON.stringify(out)
+            }
+        }
+        if (typeof args !== 'object') args = {}
+
+        var SYNC = '/api/sn_appclient/v1/appmanager/sync_apps'
+        var res = null
+        if (op === 'sync_trigger') {
+            res = this._rest('GET', SYNC, { request_type: 'trigger_apps_sync' }, null, this.REST_LONG_TIMEOUT_MS)
+        } else if (op === 'sync_status') {
+            var trackerId = this._sysId(args.tracker_id)
+            if (!trackerId) out.error = 'A valid tracker_id is required.'
+            else res = this._rest('GET', SYNC, { request_type: 'get_apps_sync_status', tracker_id: trackerId }, null)
+        } else if (op === 'cicd_install') {
+            var appId = this._sysId(args.sys_id)
+            var version = String(args.version || '').trim()
+            if (!appId) out.error = 'A valid sys_id is required.'
+            else if (!/^[0-9A-Za-z._\-]{1,40}$/.test(version)) out.error = 'A valid version is required.'
+            else res = this._rest('POST', '/api/sn_cicd/app_repo/install', { sys_id: appId, version: version }, null, this.REST_LONG_TIMEOUT_MS)
+        } else if (op === 'batch_dependencies' || op === 'product_install') {
+            var body = args.body
+            if (typeof body === 'string') {
+                try {
+                    body = JSON.parse(body)
+                } catch (be) {
+                    body = null
+                }
+            }
+            var text = body && typeof body === 'object' ? JSON.stringify(body) : ''
+            if (!text) out.error = 'A JSON object body is required.'
+            else if (text.length > this.REST_BODY_CAP) out.error = 'The request body is too large.'
+            else
+                res = this._rest(
+                    'POST',
+                    op === 'product_install'
+                        ? '/api/sn_appclient/v1/appmanager/product/install'
+                        : '/api/sn_appclient/v1/appmanager/batch/dependencies',
+                    op === 'product_install' ? null : { targetRelease: 'false' },
+                    text,
+                    this.REST_LONG_TIMEOUT_MS
+                )
+        } else out.error = 'Unsupported operation: ' + this._truncate(op, 40) + '.'
+
+        if (res) {
+            out.status = res.status
+            out.body = res.body
+            out.error = res.error
+            out.ok = !res.error && res.status >= 200 && res.status < 300
+        }
+        return JSON.stringify(out)
+    },
+
+    /* ------------------------------------------------------------------ *
      * Security helpers
      * ------------------------------------------------------------------ */
 
+    /**
+     * Admin check for every public method. Also binds the target instance
+     * from sysparm_instance (empty = this instance). An instance id that is
+     * supplied but invalid / inactive / unusable is a hard error: the call
+     * never silently falls back to the local instance.
+     */
     _guard: function (method) {
-        if (gs.hasRole('admin')) return null
-        gs.warn(this.LOG + 'Blocked non-admin call to ' + method + ' by ' + gs.getUserName())
-        return JSON.stringify({ error: 'Not authorized: the admin role is required.' })
+        if (!gs.hasRole('admin')) {
+            gs.warn(this.LOG + 'Blocked non-admin call to ' + method + ' by ' + gs.getUserName())
+            return JSON.stringify({ error: 'Not authorized: the admin role is required.' })
+        }
+        var targetError = this._useInstance(this._param('instance'))
+        if (targetError) return JSON.stringify({ ok: false, error: targetError, targetError: true })
+        return null
     },
 
     /* Same rule as _guard, but also allows the scheduled job (system user). */
@@ -850,6 +1412,623 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         if (user === '' || user === 'system') return null
         gs.warn(this.LOG + 'Blocked non-admin call to ' + method + ' by ' + user)
         return JSON.stringify({ error: 'Not authorized: the admin role is required.' })
+    },
+
+    /* ------------------------------------------------------------------ *
+     * Target context + data access layer
+     * ------------------------------------------------------------------ */
+
+    /**
+     * Bind the target instance for this request. Empty = this instance
+     * (returns ''). Otherwise returns an error message when the id is not a
+     * valid, active, usable target, and '' after binding it.
+     */
+    _useInstance: function (id) {
+        this._target = null
+        var raw = id === null || id === undefined ? '' : String(id).trim()
+        if (!raw) return ''
+        var sid = this._sysId(raw)
+        if (!sid) return 'Invalid target instance id.'
+        var cfg = this._loadInstance(sid, false)
+        if (!cfg) return 'Target instance not found or inactive.'
+        if (cfg.error) return cfg.error
+        this._target = cfg
+        return ''
+    },
+
+    /**
+     * Local read of one target instance: null when missing (or inactive unless
+     * includeInactive), { error } when unusable, else the connection config.
+     * The decrypted password lives only in this object; never serialise it.
+     */
+    _loadInstance: function (sid, includeInactive) {
+        try {
+            var gr = new GlideRecord(this.INSTANCE_TABLE)
+            if (!gr.get(sid)) return null
+            if (!includeInactive && !this._bool(gr, 'u_active')) return null
+            var url = this._normalizeUrl(gr.getValue('u_url'))
+            if (!url) return { error: 'The target instance URL must be an https:// address.' }
+            var password = ''
+            try {
+                password = String(gr.u_password.getDecryptedValue() || '')
+            } catch (de) {
+                password = ''
+            }
+            var username = gr.getValue('u_username') || ''
+            if (!username || !password) return { error: 'The target instance has no stored username / password.' }
+            return { id: sid, url: url, username: username, password: password, name: gr.getValue('u_name') || this._hostOf(url) }
+        } catch (e) {
+            gs.warn(this.LOG + 'target instance ' + sid + ' unreadable: ' + e)
+            return { error: 'The target instance record is not readable.' }
+        }
+    },
+
+    /** "https://Host.example.com:8443/path/" -> "https://host.example.com:8443"; '' when not https. */
+    _normalizeUrl: function (raw) {
+        var v = raw === null || raw === undefined ? '' : String(raw).trim()
+        var m = /^https:\/\/([a-z0-9]([a-z0-9\-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9\-]*[a-z0-9])?)*)(:\d{1,5})?(\/.*)?$/i.exec(v)
+        if (!m) return ''
+        return 'https://' + m[1].toLowerCase() + (m[5] || '')
+    },
+
+    _hostOf: function (url) {
+        var m = /^https?:\/\/([^\/:]+)/i.exec(String(url || ''))
+        return m ? m[1].toLowerCase() : ''
+    },
+
+    _targetId: function () {
+        return this._target ? this._target.id : ''
+    },
+
+    /** Encoded query restricting install-log rows to the current target. */
+    _targetQuery: function () {
+        return this._target ? 'u_target_instance=' + this._target.id : 'u_target_instanceISEMPTY'
+    },
+
+    /** What the UI shows as "operating on". Never includes credentials. */
+    _targetInfo: function () {
+        if (!this._target) return { mode: 'local', instanceId: '', name: '', url: '' }
+        return { mode: 'remote', instanceId: this._target.id, name: this._target.name, url: this._target.url }
+    },
+
+    /** '' when the row belongs to the current target, else an error message. */
+    _rowTargetMismatch: function (gr) {
+        var rowTarget = this._sysId(gr.getValue('u_target_instance'))
+        if (rowTarget === this._targetId()) return ''
+        return rowTarget
+            ? 'This install-log row belongs to another target instance; select that instance first.'
+            : 'This install-log row belongs to the local instance; switch the target back to this instance first.'
+    },
+
+    /** Same shape for listInstances / saveInstance. No password, only hasPassword. */
+    _instanceJson: function (gr) {
+        return {
+            sysId: gr.getUniqueValue(),
+            name: gr.getValue('u_name') || '',
+            url: gr.getValue('u_url') || '',
+            username: gr.getValue('u_username') || '',
+            active: this._bool(gr, 'u_active'),
+            lastTestStatus: gr.getValue('u_last_test_status') || '',
+            lastTestMessage: gr.getValue('u_last_test_message') || '',
+            lastTestedOn: gr.getValue('u_last_tested_on') || '',
+            hasPassword: Boolean(gr.getValue('u_password')),
+        }
+    },
+
+    /**
+     * GlideRecord for a PLATFORM table on the current target: a real
+     * GlideRecord locally, a read-only Table API shim remotely. The install
+     * log and the instance table are always local.
+     */
+    _gr: function (table) {
+        if (!this._target || table === this.LOG_TABLE || table === this.INSTANCE_TABLE) return new GlideRecord(table)
+        return new NPURemoteRecord(this, table)
+    },
+
+    /**
+     * Prefetch target properties (one remote query). No-op locally.
+     * Throws on a remote transport / auth error.
+     */
+    _props: function (names) {
+        if (!this._target) return
+        if (!this._propCache || this._propCacheFor !== this._target.id) {
+            this._propCache = {}
+            this._propCacheFor = this._target.id
+        }
+        var missing = []
+        for (var i = 0; i < names.length; i++)
+            if (this._propCache[names[i]] === undefined && /^[A-Za-z0-9_.\-]{1,200}$/.test(names[i])) missing.push(names[i])
+        if (!missing.length) return
+        var rows = this._restTable(this.PROPERTY_TABLE, 'nameIN' + missing.join(','), 'name,value', missing.length + 5, 0)
+        for (var m = 0; m < missing.length; m++) this._propCache[missing[m]] = ''
+        for (var r = 0; r < rows.length; r++) {
+            var n = String(rows[r].name || '')
+            if (n) this._propCache[n] = this._restValue(rows[r].value) || ''
+        }
+    },
+
+    /** gs.getProperty on the current target. */
+    _prop: function (name, dflt) {
+        if (!this._target) return gs.getProperty(name, dflt)
+        try {
+            this._props([name])
+        } catch (e) {
+            gs.warn(this.LOG + 'remote property ' + name + ' unreadable: ' + e)
+            return dflt
+        }
+        var v = this._propCache ? this._propCache[name] : ''
+        return v ? v : dflt
+    },
+
+    /** Row count on the remote target through the Aggregate API. */
+    _remoteCount: function (table, encodedQuery) {
+        var res = this._rest('GET', '/api/now/stats/' + table, { sysparm_count: 'true', sysparm_query: encodedQuery || '' }, null)
+        if (res.error) throw new Error(res.error)
+        var stats = res.body && res.body.result && res.body.result.stats
+        return this._int(stats && stats.count)
+    },
+
+    /** One Table API page: array of raw-value rows. Throws on error. */
+    _restTable: function (table, encodedQuery, fields, limit, offset) {
+        var query = {
+            sysparm_query: encodedQuery || '',
+            sysparm_limit: String(limit),
+            sysparm_offset: String(offset || 0),
+            sysparm_exclude_reference_link: 'true',
+            sysparm_display_value: 'false',
+        }
+        if (fields) query.sysparm_fields = fields
+        var res = this._rest('GET', '/api/now/table/' + table, query, null)
+        if (res.error) throw new Error(table + ': ' + res.error)
+        var rows = res.body && res.body.result
+        return rows && rows.length !== undefined ? rows : []
+    },
+
+    /** Table API raw value -> string ('' for null / missing). */
+    _restValue: function (value) {
+        if (value === null || value === undefined) return ''
+        if (typeof value === 'object') return value.value === null || value.value === undefined ? '' : String(value.value)
+        return String(value)
+    },
+
+    /* ------------------------------------------------------------------ *
+     * Remote sys_store_app via the App Manager API (read-only)
+     *
+     * sys_store_app ships with ws_access=false, so the remote Table API
+     * answers HTTP 403. The App Manager scripted REST API
+     * (POST /api/sn_appclient/v1/appmanager/apps?tab_context=installed, body
+     * {}) returns every installed (active) Store app in one response, without
+     * any configuration change on the remote instance. The dataset is fetched
+     * once per AJAX request and target (cache keyed by target), and remote
+     * NPURemoteRecord('sys_store_app') queries are evaluated in memory.
+     * ------------------------------------------------------------------ */
+
+    _storeKey: function () {
+        var t = this._target
+        return t ? String(t.id || '') + '|' + String(t.url || '') + '|' + String(t.username || '') : ''
+    },
+
+    /** Mapped sys_store_app-like rows of the current target (cached). Throws on error. */
+    _storeAppRows: function () {
+        if (!this._target) throw new Error('sys_store_app (App Manager API): no remote target instance selected.')
+        if (!this._storeCache) this._storeCache = {}
+        var key = this._storeKey()
+        var hit = this._storeCache[key]
+        if (hit) {
+            if (hit.error) throw new Error(hit.error)
+            return hit.rows
+        }
+        var res = this._rest('POST', this.APPMANAGER_APPS_PATH + '?tab_context=installed', null, {}, this.REST_LONG_TIMEOUT_MS)
+        var apps = res.body && res.body.result && res.body.result.apps
+        var err = res.error
+            ? res.error
+            : !apps || apps.length === undefined
+              ? 'Unexpected App Manager API response (' + this._truncate(res.text, 200) + ').'
+              : null
+        if (err) {
+            err = 'sys_store_app (App Manager API on ' + this._target.url + '): ' + err
+            this._storeCache[key] = { error: err }
+            throw new Error(err)
+        }
+        var rows = []
+        for (var i = 0; i < apps.length; i++) {
+            var row = this._storeAppRow(apps[i])
+            if (row) rows.push(row)
+        }
+        this._storeCache[key] = { rows: rows }
+        return rows
+    },
+
+    _storeStr: function (value) {
+        if (value === null || value === undefined) return ''
+        if (typeof value === 'object') {
+            try {
+                return JSON.stringify(value)
+            } catch (e) {
+                return ''
+            }
+        }
+        var s = String(value)
+        return s === 'null' || s === 'undefined' ? '' : s
+    },
+
+    _storeFlag: function (value) {
+        var s = String(value === null || value === undefined ? '' : value).toLowerCase()
+        return s === '1' || s === 'true' ? 'true' : 'false'
+    },
+
+    /** One App Manager app -> sys_store_app-like row (raw string values). */
+    _storeAppRow: function (app) {
+        if (!app) return null
+        var id = this._sysId(this._storeStr(app.sys_id))
+        if (!id) return null
+        return {
+            sys_id: id,
+            name: this._storeStr(app.name),
+            scope: this._storeStr(app.scope),
+            vendor: this._storeStr(app.vendor),
+            short_description: this._storeStr(app.short_description),
+            version: this._storeStr(app.version),
+            assigned_version: this._storeStr(app.assigned_version),
+            latest_version: this._storeStr(app.latest_version),
+            update_available: this._storeFlag(app.update_available),
+            contains_plugins: this._storeFlag(app.contains_plugins),
+            optional_apps_available: this._storeStr(app.optional_apps_available),
+            products: this._storeStr(app.products),
+            /* Implied by the 'installed' tab (App Manager installed query). */
+            active: 'true',
+            is_store_app: 'true',
+            hide_on_ui: 'false',
+            sys_class_name: 'sys_store_app',
+            /* Not provided by the API: demo data is checked on sys_app_version by the
+               callers; dates are empty. dependencies stays undefined (lazy, see below). */
+            demo_data: '',
+            install_date: '',
+            update_date: '',
+            sys_updated_on: '',
+        }
+    },
+
+    /**
+     * Lazy sys_store_app.dependencies for a remote row: dependencies of the
+     * INSTALLED version from sys_app_version (readable via the Table API).
+     * Only used as _depPairs' fallback, which already read the target version.
+     */
+    _storeAppDependencies: function (row) {
+        var version = String(row.version || '')
+        var latest = String(row.latest_version || '')
+        /* _depPairs already queried sys_app_version at (latest || version). */
+        if (!version || !latest || latest === version) return ''
+        try {
+            var rows = this._restTable(
+                this.APP_VERSION_TABLE,
+                'source_app_id=' + row.sys_id + '^version=' + version.replace(/\^/g, '^^'),
+                'dependencies',
+                1,
+                0
+            )
+            return rows.length ? this._restValue(rows[0].dependencies) : ''
+        } catch (e) {
+            gs.warn(this.LOG + 'remote dependencies of ' + row.scope + ': ' + e)
+            return ''
+        }
+    },
+
+    /** Parse the encoded-query subset used on sys_store_app -> { groups: [[cond(OR)...]], orders: [] }. */
+    _storeParse: function (encoded) {
+        var fields = ',' + this.STORE_REMOTE_FIELDS + ','
+        var out = { groups: [], orders: [] }
+        var text = String(encoded || '').replace(/\^\^/g, '\u0001')
+        if (/\^NQ/.test(text)) throw new Error('sys_store_app (App Manager API): ^NQ queries are not supported remotely.')
+        var tokens = text.split('^')
+        var re = /^([a-z0-9_.]+?)(ISNOTEMPTY|ISEMPTY|NOT IN|NOT LIKE|STARTSWITH|ENDSWITH|LIKE|IN|!=|=)([\s\S]*)$/
+        for (var i = 0; i < tokens.length; i++) {
+            var tok = tokens[i]
+            if (!tok || tok === 'EQ') continue
+            if (tok.indexOf('ORDERBYDESC') === 0) {
+                out.orders.push({ field: tok.substring(11), desc: true })
+                continue
+            }
+            if (tok.indexOf('ORDERBY') === 0) {
+                out.orders.push({ field: tok.substring(7), desc: false })
+                continue
+            }
+            var isOr = tok.indexOf('OR') === 0
+            if (isOr) tok = tok.substring(2)
+            var m = re.exec(tok)
+            if (!m) throw new Error('sys_store_app (App Manager API): unsupported remote condition "' + tokens[i].replace(/\u0001/g, '^') + '".')
+            if (fields.indexOf(',' + m[1] + ',') < 0)
+                throw new Error('sys_store_app (App Manager API): field "' + m[1] + '" is not available remotely.')
+            var cond = { field: m[1], op: m[2], value: m[3].replace(/\u0001/g, '^') }
+            if (isOr && out.groups.length) out.groups[out.groups.length - 1].push(cond)
+            else out.groups.push([cond])
+        }
+        for (var o = 0; o < out.orders.length; o++)
+            if (fields.indexOf(',' + out.orders[o].field + ',') < 0)
+                throw new Error('sys_store_app (App Manager API): cannot order by "' + out.orders[o].field + '" remotely.')
+        return out
+    },
+
+    _storeNorm: function (field, value) {
+        var v = String(value === null || value === undefined ? '' : value)
+        if ((',' + this.STORE_REMOTE_BOOLS + ',').indexOf(',' + field + ',') > -1) return this._storeFlag(v)
+        return v.toLowerCase()
+    },
+
+    _storeCond: function (row, c) {
+        var raw = row[c.field] === undefined || row[c.field] === null ? '' : String(row[c.field])
+        var v = this._storeNorm(c.field, raw)
+        var q = this._storeNorm(c.field, c.value)
+        var list, k
+        switch (c.op) {
+            case '=':
+                return v === q
+            case '!=':
+                return v !== q
+            case 'IN':
+            case 'NOT IN':
+                list = String(c.value || '').split(',')
+                var found = false
+                for (k = 0; k < list.length && !found; k++) if (this._storeNorm(c.field, String(list[k]).trim()) === v) found = true
+                return c.op === 'IN' ? found : !found
+            case 'STARTSWITH':
+                return v.indexOf(q) === 0
+            case 'ENDSWITH':
+                return q.length <= v.length && v.substring(v.length - q.length) === q
+            case 'LIKE':
+                return v.indexOf(q) > -1
+            case 'NOT LIKE':
+                return v.indexOf(q) < 0
+            case 'ISEMPTY':
+                return raw === ''
+            case 'ISNOTEMPTY':
+                return raw !== ''
+        }
+        throw new Error('sys_store_app (App Manager API): unsupported operator ' + c.op + '.')
+    },
+
+    /** In-memory sys_store_app query on the cached App Manager dataset (remote only). */
+    _storeAppQuery: function (parts, orders, limit) {
+        var parsed = this._storeParse((parts || []).concat(orders || []).join('^'))
+        var rows = this._storeAppRows()
+        var out = []
+        for (var i = 0; i < rows.length; i++) {
+            var ok = true
+            for (var g = 0; g < parsed.groups.length && ok; g++) {
+                var any = false
+                for (var c = 0; c < parsed.groups[g].length && !any; c++) if (this._storeCond(rows[i], parsed.groups[g][c])) any = true
+                ok = any
+            }
+            if (ok) out.push(rows[i])
+        }
+        if (parsed.orders.length) {
+            var ord = parsed.orders
+            out.sort(function (a, b) {
+                for (var x = 0; x < ord.length; x++) {
+                    var av = String(a[ord[x].field] || '').toLowerCase()
+                    var bv = String(b[ord[x].field] || '').toLowerCase()
+                    if (av < bv) return ord[x].desc ? 1 : -1
+                    if (av > bv) return ord[x].desc ? -1 : 1
+                }
+                return 0
+            })
+        }
+        var cap = limit > 0 ? limit : this.REMOTE_ROW_CAP
+        return out.length > cap ? out.slice(0, cap) : out
+    },
+
+    /**
+     * REST call to the current remote target (basic auth). Returns
+     * { status, body (parsed JSON or null), text (truncated), error }.
+     * Credentials are never logged or returned.
+     */
+    _rest: function (method, path, query, body, timeoutMs) {
+        var out = { status: 0, body: null, text: '', error: null }
+        var t = this._target
+        if (!t) {
+            out.error = 'No remote target instance selected.'
+            return out
+        }
+        var qs = []
+        if (query)
+            for (var k in query)
+                if (Object.prototype.hasOwnProperty.call(query, k) && query[k] !== null && query[k] !== undefined)
+                    qs.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(query[k])))
+        var endpoint = t.url + path + (qs.length ? (path.indexOf('?') > -1 ? '&' : '?') + qs.join('&') : '')
+        var text = ''
+        try {
+            var rm = new sn_ws.RESTMessageV2()
+            rm.setHttpMethod(String(method || 'GET').toLowerCase())
+            rm.setEndpoint(endpoint)
+            rm.setBasicAuth(t.username, t.password)
+            rm.setRequestHeader('Accept', 'application/json')
+            rm.setRequestHeader('Content-Type', 'application/json')
+            rm.setHttpTimeout(timeoutMs || this.REST_TIMEOUT_MS)
+            if (body !== null && body !== undefined) rm.setRequestBody(typeof body === 'string' ? body : JSON.stringify(body))
+            var resp = rm.execute()
+            out.status = this._int(resp.getStatusCode())
+            text = String(resp.getBody() || '')
+            if (!out.status || out.status < 0) {
+                var em = ''
+                try {
+                    em = String(resp.getErrorMessage() || '')
+                } catch (ee) {
+                    em = ''
+                }
+                out.error = 'No response from ' + t.url + (em ? ': ' + em : '') + '.'
+            }
+        } catch (e) {
+            out.error = 'Remote call to ' + t.url + ' failed: ' + e
+        }
+        if (text) {
+            try {
+                out.body = JSON.parse(text)
+            } catch (pe) {
+                out.body = null
+            }
+        }
+        out.text = this._truncate(text, 2000)
+        if (!out.error && out.status >= 400) {
+            var detail = ''
+            var err = out.body && out.body.error
+            if (err) detail = String(err.message || '') + (err.detail ? ' (' + err.detail + ')' : '')
+            else if (out.body && out.body.result && out.body.result.error) detail = String(out.body.result.error)
+            detail = this._truncate(detail, 500)
+            if (out.status === 401) out.error = 'Remote credentials rejected by ' + t.url + ' (HTTP 401). Check username/password on the remote instance; the user must be a local (non-SSO) account with a password set, not locked out, without MFA enforced for REST, and basic authentication must be allowed for REST APIs.'
+            else if (out.status === 403)
+                out.error = 'Access denied on ' + t.url + ' (HTTP 403' + (detail ? ': ' + detail : '') + '). The remote user must have the roles admin, snc_internal and sn_cicd.sys_ci_automation, and REST/Table API ACLs on the remote instance must allow it (see "Requirements for the user on the remote instance" in Manage instances).'
+            else out.error = 'Remote HTTP ' + out.status + ' from ' + t.url + path + (detail ? ': ' + detail : '') + '.'
+        }
+        return out
+    },
+
+    /**
+     * Remote single-app install (demo-data path) through the native batch
+     * API, same payload shape as createSuiteBatch. -> { trackerId, error }.
+     */
+    _remoteInstall: function (appId, version, useDemoData, name) {
+        var payload = {
+            install_plan: {
+                packages: [
+                    {
+                        id: appId,
+                        type: 'application',
+                        requested_version: String(version),
+                        load_demo_data: Boolean(useDemoData),
+                        notes: 'Parent Application: ' + name,
+                    }
+                ],
+                product_id: appId,
+                name: 'Install ' + name + ' ' + version,
+                notes: '',
+            },
+            type: 'application',
+        }
+        var res = this._rest('POST', '/api/sn_appclient/v1/appmanager/product/install', null, payload, this.REST_LONG_TIMEOUT_MS)
+        if (res.error) return { trackerId: '', error: res.error }
+        var trackerId = this._findTrackerId(res.body, appId)
+        if (!trackerId)
+            return {
+                trackerId: '',
+                error: 'The remote instance did not return an install tracker id (' + this._truncate(res.text, 300) + ').',
+            }
+        return { trackerId: trackerId, error: null }
+    },
+
+    /** Tracker id from an App Manager response: known keys first, then any *tracker* key, then any 32-hex id. */
+    _findTrackerId: function (body, excludeId) {
+        if (!body) return ''
+        var r = body.result !== undefined ? body.result : body
+        if (typeof r === 'string') {
+            try {
+                r = JSON.parse(r)
+            } catch (e) {
+                return this._sysId(r)
+            }
+        }
+        if (!r || typeof r !== 'object') return ''
+        var known = [
+            r.trackerId,
+            r.tracker_id,
+            r.batchInfo && r.batchInfo.execution_tracker_id,
+            r.execution_tracker_id,
+            r.links && r.links.progress && r.links.progress.id
+        ]
+        for (var i = 0; i < known.length; i++) {
+            var id = this._sysId(known[i])
+            if (id) return id
+        }
+        var self = this
+        var anyHex = ''
+        var walk = function (node, depth) {
+            if (!node || typeof node !== 'object' || depth > 6) return ''
+            for (var key in node) {
+                if (!Object.prototype.hasOwnProperty.call(node, key)) continue
+                var v = node[key]
+                if (typeof v === 'string') {
+                    var sid = self._sysId(v)
+                    if (!sid || sid === excludeId) continue
+                    if (/tracker/i.test(key)) return sid
+                    if (!anyHex) anyHex = sid
+                } else if (v && typeof v === 'object') {
+                    var found = walk(v, depth + 1)
+                    if (found) return found
+                }
+            }
+            return ''
+        }
+        return walk(r, 0) || anyHex
+    },
+
+    /**
+     * Connection probe for testInstance (uses the current target).
+     * -> { ok, instanceName, message, error }
+     */
+    _probeTarget: function () {
+        var t = this._target
+        var out = { ok: false, instanceName: '', message: '', error: null }
+        var pres = this._rest('GET', '/api/now/table/sys_properties', {
+            sysparm_query: 'name=instance_name',
+            sysparm_limit: '1',
+            sysparm_fields: 'name,value',
+        })
+        if (pres.error) {
+            out.error = pres.error
+            return out
+        }
+        var prows = (pres.body && pres.body.result) || []
+        out.instanceName = (prows.length && this._restValue(prows[0].value)) || this._hostOf(t.url)
+
+        var ures = this._rest('GET', '/api/now/table/sys_user', {
+            sysparm_query: 'user_name=' + String(t.username).replace(/\^/g, '^^'),
+            sysparm_fields: 'sys_id',
+            sysparm_limit: '1',
+        })
+        if (ures.error) {
+            out.error = 'Connected to ' + out.instanceName + ', but the user record is not readable: ' + ures.error
+            return out
+        }
+        var urows = (ures.body && ures.body.result) || []
+        var userId = urows.length ? this._sysId(this._restValue(urows[0].sys_id)) : ''
+        if (!userId) {
+            out.error = 'Connected to ' + out.instanceName + ', but user ' + t.username + ' cannot read its own user record (admin role required).'
+            return out
+        }
+
+        /* Best effort: role check. */
+        var roleNote = ''
+        var rres = this._rest('GET', '/api/now/table/sys_user_has_role', {
+            sysparm_query: 'user=' + userId + '^role.nameINadmin,snc_internal',
+            sysparm_fields: 'role.name',
+            sysparm_limit: '50',
+        })
+        if (!rres.error) {
+            var rrows = (rres.body && rres.body.result) || []
+            var roles = []
+            for (var i = 0; i < rrows.length; i++) {
+                var rn = this._restValue(rrows[i]['role.name'])
+                if (rn && roles.indexOf(rn) < 0) roles.push(rn)
+            }
+            if (roles.indexOf('admin') < 0) {
+                out.error = 'Connected to ' + out.instanceName + ', but user ' + t.username + ' lacks the admin role.'
+                return out
+            }
+            roleNote = ' (roles: ' + roles.join(', ') + ')'
+        } else roleNote = ' (role check skipped: ' + rres.error + ')'
+
+        out.ok = true
+        out.message = 'Connected to ' + out.instanceName + ' as ' + t.username + roleNote + '.'
+        return out
+    },
+
+    /** _suiteDepCheck that never throws (remote read errors become a skip reason). */
+    _suiteDepCheckSafe: function (dep) {
+        try {
+            return this._suiteDepCheck(dep)
+        } catch (e) {
+            gs.warn(this.LOG + '_suiteDepCheck ' + dep.id + ': ' + e)
+            return { name: dep.id, reason: 'Dependency could not be verified: ' + e }
+        }
     },
 
     _param: function (name) {
@@ -925,7 +2104,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
 
     _updatableApps: function () {
         var apps = []
-        var gr = new GlideRecord(this.STORE_TABLE)
+        var gr = this._gr(this.STORE_TABLE)
         gr.addEncodedQuery(this.DISCOVERY_QUERY)
         gr.orderBy('name')
         gr.setLimit(this.ROW_CAP * 2)
@@ -972,15 +2151,19 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         var ids = []
         for (var id in targets) if (Object.prototype.hasOwnProperty.call(targets, id)) ids.push(id)
         if (!ids.length) return out
+        /* Remote targets: chunk the IN list so the Table API GET URL stays short. */
+        var chunk = this._target ? 100 : ids.length
         try {
-            var av = new GlideRecord(this.APP_VERSION_TABLE)
-            av.addQuery('source_app_id', 'IN', ids.join(','))
-            av.addQuery('demo_data', 'has_demo_data')
-            av.setLimit(5000)
-            av.query()
-            while (av.next()) {
-                var sid = String(av.getValue('source_app_id') || '')
-                if (targets[sid] && String(av.getValue('version') || '') === String(targets[sid])) out[sid] = true
+            for (var c = 0; c < ids.length; c += chunk) {
+                var av = this._gr(this.APP_VERSION_TABLE)
+                av.addQuery('source_app_id', 'IN', ids.slice(c, c + chunk).join(','))
+                av.addQuery('demo_data', 'has_demo_data')
+                av.setLimit(5000)
+                av.query()
+                while (av.next()) {
+                    var sid = String(av.getValue('source_app_id') || '')
+                    if (targets[sid] && String(av.getValue('version') || '') === String(targets[sid])) out[sid] = true
+                }
             }
         } catch (e) {
             gs.warn(this.LOG + 'sys_app_version demo_data unreadable: ' + e)
@@ -1019,8 +2202,10 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
     },
 
     _installedCount: function () {
+        /* Remote: same loop, evaluated in memory on the cached App Manager dataset
+           (sys_store_app is not readable through the remote Table / Stats API). */
         var count = 0
-        var gr = new GlideRecord(this.STORE_TABLE)
+        var gr = this._gr(this.STORE_TABLE)
         gr.addEncodedQuery(this.INSTALLED_QUERY)
         gr.setLimit(5000)
         gr.query()
@@ -1035,6 +2220,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         try {
             var gr = new GlideRecord(this.LOG_TABLE)
             gr.addEncodedQuery('u_statusIN' + this.OPEN_STATUSES)
+            gr.addEncodedQuery(this._targetQuery())
             gr.setLimit(this.ROW_CAP)
             gr.query()
             while (gr.next()) {
@@ -1061,7 +2247,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
     _liveInstallWorkers: function () {
         var out = []
         try {
-            var gr = new GlideRecord(this.WORKER_TABLE)
+            var gr = this._gr(this.WORKER_TABLE)
             var cond = gr.addQuery('name', 'STARTSWITH', 'Install')
             cond.addOrCondition('name', 'CONTAINS', 'Install Store App')
             gr.addQuery('state', 'IN', 'starting,running')
@@ -1103,7 +2289,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         }
 
         try {
-            var w = new GlideRecord(this.WORKER_TABLE)
+            var w = this._gr(this.WORKER_TABLE)
             var wc = w.addQuery('name', 'CONTAINS', 'Install')
             wc.addOrCondition('name', 'CONTAINS', 'CICD')
             w.addQuery('state', 'IN', this.ACTIVE_WORKER_STATES)
@@ -1122,7 +2308,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         }
 
         try {
-            var t = new GlideRecord(this.TRACKER_TABLE)
+            var t = this._gr(this.TRACKER_TABLE)
             var tc = t.addQuery('type', 'sys.applifecycle.operation')
             tc.addOrCondition('name', 'CONTAINS', 'Install')
             t.addQuery('state', 'IN', this.ACTIVE_TRACKER_STATES)
@@ -1143,6 +2329,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         try {
             var gr = new GlideRecord(this.LOG_TABLE)
             gr.addQuery('u_status', 'IN', 'installing,in_progress')
+            gr.addEncodedQuery(this._targetQuery())
             gr.setLimit(this.ROW_CAP)
             gr.query()
             while (gr.next()) {
@@ -1186,16 +2373,19 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             lastUpgraded: '',
             lastStoreSync: '',
             installsRunning: 0,
+            target: this._targetInfo(),
         }
     },
 
     _instanceInfo: function () {
         var info = this._emptyInfo()
-        info.instanceName = gs.getProperty('instance_name', '') || ''
-        var war = gs.getProperty('glide.war', '') || ''
+        this._props(['instance_name', 'glide.war', 'glide.db.rdbms', 'glide.db.type', 'sn_appclient.apps_last_sync_time'])
+        info.instanceName = this._prop('instance_name', '') || ''
+        if (!info.instanceName && this._target) info.instanceName = this._hostOf(this._target.url)
+        var war = this._prop('glide.war', '') || ''
         var build = ''
         try {
-            var node = new GlideRecord(this.CLUSTER_TABLE)
+            var node = this._gr(this.CLUSTER_TABLE)
             node.addQuery('status', 'online')
             node.orderByDesc('heartbeat_timestamp')
             node.setLimit(1)
@@ -1208,9 +2398,9 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             gs.warn(this.LOG + 'cluster state unreadable: ' + e)
         }
         info.versionLabel = build ? (war ? build + ' (' + war + ')' : build) : war
-        info.dbType = gs.getProperty('glide.db.rdbms', '') || gs.getProperty('glide.db.type', '') || 'unknown'
+        info.dbType = this._prop('glide.db.rdbms', '') || this._prop('glide.db.type', '') || 'unknown'
         info.lastUpgraded = this._lastUpgraded()
-        info.lastStoreSync = gs.getProperty('sn_appclient.apps_last_sync_time', '') || ''
+        info.lastStoreSync = this._prop('sn_appclient.apps_last_sync_time', '') || ''
         info.installsRunning = this._liveInstallWorkers().length
         return info
     },
@@ -1225,7 +2415,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
 
     _lastUpgraded: function () {
         try {
-            var gr = new GlideRecord(this.UPGRADE_TABLE)
+            var gr = this._gr(this.UPGRADE_TABLE)
             gr.addQuery('history_type', 'upgrade')
             gr.orderByDesc('upgrade_started')
             gr.setLimit(1)
@@ -1290,7 +2480,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         var target = store ? store.getValue('latest_version') || store.getValue('version') || '' : ''
         if (target) {
             try {
-                var av = new GlideRecord(this.APP_VERSION_TABLE)
+                var av = this._gr(this.APP_VERSION_TABLE)
                 av.addQuery('scope', scope)
                 av.addQuery('version', target)
                 av.setLimit(1)
@@ -1318,7 +2508,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
     },
 
     _suiteFor: function (scopes) {
-        var m2m = new GlideRecord(this.SUITE_M2M_TABLE)
+        var m2m = this._gr(this.SUITE_M2M_TABLE)
         m2m.addQuery('app_scope', 'IN', scopes.join(','))
         m2m.setLimit(200)
         m2m.query()
@@ -1329,11 +2519,11 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         }
         if (!suiteId) return null
 
-        var cfg = new GlideRecord(this.SUITE_TABLE)
+        var cfg = this._gr(this.SUITE_TABLE)
         if (!cfg.get(suiteId)) return null
 
         var apps = []
-        var members = new GlideRecord(this.SUITE_M2M_TABLE)
+        var members = this._gr(this.SUITE_M2M_TABLE)
         members.addQuery('suite_config', suiteId)
         members.setLimit(300)
         members.query()
@@ -1392,7 +2582,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
 
     _suiteOverview: function () {
         var all = []
-        var gr = new GlideRecord(this.SUITE_TABLE)
+        var gr = this._gr(this.SUITE_TABLE)
         gr.setLimit(this.SUITE_CFG_CAP)
         gr.query()
         while (gr.next()) all.push(this._suiteInfo(gr))
@@ -1432,7 +2622,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
     _suiteBlockReason: function (suite) {
         if (!suite.compatible) return 'Suite ' + suite.version + ' is not compatible with this instance.'
         if (this._isRcVersion(suite.version)) return 'Release-candidate suite versions are not offered.'
-        var gr = new GlideRecord(this.SUITE_TABLE)
+        var gr = this._gr(this.SUITE_TABLE)
         gr.addQuery('name', suite.name)
         gr.addQuery('installed', true)
         gr.setLimit(50)
@@ -1451,13 +2641,13 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
      * (suite version not in sys_app_version) | blocked (block_install).
      */
     _suitePlan: function (suiteId) {
-        var cfg = new GlideRecord(this.SUITE_TABLE)
+        var cfg = this._gr(this.SUITE_TABLE)
         if (!cfg.get(suiteId)) return null
         var suite = this._suiteInfo(cfg)
 
         var targets = {}
         var scopes = []
-        var m2m = new GlideRecord(this.SUITE_M2M_TABLE)
+        var m2m = this._gr(this.SUITE_M2M_TABLE)
         m2m.addQuery('suite_config', suiteId)
         m2m.setLimit(this.SUITE_MEMBER_CAP)
         m2m.query()
@@ -1470,7 +2660,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
 
         var installed = {}
         for (var c = 0; c < scopes.length; c += 100) {
-            var store = new GlideRecord(this.STORE_TABLE)
+            var store = this._gr(this.STORE_TABLE)
             store.addQuery('active', true)
             store.addQuery('scope', 'IN', scopes.slice(c, c + 100).join(','))
             store.setLimit(200)
@@ -1522,7 +2712,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         for (var r = 0; r < rows.length; r++) if (rows[r].state === 'update') ids.push(rows[r].appId)
         var versions = {}
         for (var v = 0; v < ids.length; v += 100) {
-            var av = new GlideRecord(this.APP_VERSION_TABLE)
+            var av = this._gr(this.APP_VERSION_TABLE)
             av.addQuery('source_app_id', 'IN', ids.slice(v, v + 100).join(','))
             av.setLimit(5000)
             av.query()
@@ -1620,7 +2810,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
     _suiteInstalledVersion: function (name) {
         var best = ''
         if (!name) return best
-        var gr = new GlideRecord(this.SUITE_TABLE)
+        var gr = this._gr(this.SUITE_TABLE)
         gr.addQuery('name', name)
         gr.addQuery('installed', true)
         gr.setLimit(50)
@@ -1659,7 +2849,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
                     if (/snapshot/i.test(tv)) anySnapshot = true
                     else if (versionsIn.indexOf(tv) < 0) versionsIn.push(tv)
                 }
-                var av = new GlideRecord(this.APP_VERSION_TABLE)
+                var av = this._gr(this.APP_VERSION_TABLE)
                 av.addQuery('scope', 'IN', chunk.join(','))
                 if (!anySnapshot && versionsIn.length) av.addQuery('version', 'IN', versionsIn.join(','))
                 av.setLimit(10000)
@@ -1747,11 +2937,11 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
      */
     _suiteDepCheck: function (dep) {
         var current = ''
-        var store = new GlideRecord(this.STORE_TABLE)
+        var store = this._gr(this.STORE_TABLE)
         if (store.get(dep.id) && this._bool(store, 'active')) current = store.getValue('version') || ''
         if (current && this._cmpVersion(current, dep.version) >= 0) return null
 
-        var av = new GlideRecord(this.APP_VERSION_TABLE)
+        var av = this._gr(this.APP_VERSION_TABLE)
         av.addQuery('source_app_id', dep.id)
         av.addQuery('version', dep.version)
         av.setLimit(1)
@@ -1848,7 +3038,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         for (var d = 0; d < requested.length; d++) {
             var dep = requested[d]
             if (taken[dep.id]) continue
-            var resolved = this._suiteDepCheck(dep)
+            var resolved = this._suiteDepCheckSafe(dep)
             if (!resolved) continue /* already satisfied on the instance */
             if (resolved.reason) {
                 out.skipped.push({ appId: dep.id, name: resolved.name, reason: resolved.reason })
@@ -1880,6 +3070,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             log.setValue('u_session_id', sessionId)
             log.setValue('u_triggered_by', user)
             log.setValue('u_error_message', 'Queued for the suite align batch (' + demo.note + ').')
+            log.setValue('u_target_instance', self._targetId())
             log.setValue(
                 'u_dependency_snapshot',
                 self._truncate(
@@ -1990,7 +3181,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
 
     _suiteIsInstalled: function (suiteId) {
         try {
-            var cfg = new GlideRecord(this.SUITE_TABLE)
+            var cfg = this._gr(this.SUITE_TABLE)
             return cfg.get(suiteId) ? this._bool(cfg, 'installed') : false
         } catch (e) {
             gs.warn(this.LOG + '_suiteIsInstalled: ' + e)
@@ -2001,7 +3192,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
     /** Newest batch install plan tagged gc_id:<suiteId> created since the row was created. */
     _alignBatchPlan: function (suiteId, since) {
         try {
-            var bp = new GlideRecord(this.BATCH_PLAN_TABLE)
+            var bp = this._gr(this.BATCH_PLAN_TABLE)
             bp.addQuery('notes', 'gc_id:' + suiteId)
             if (since) bp.addQuery('sys_created_on', '>=', since)
             bp.orderByDesc('sys_created_on')
@@ -2148,14 +3339,42 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         gr.orderBy('sys_created_on')
         gr.setLimit(this.ROW_CAP * 4)
         gr.query()
+        /* Each row is reconciled against ITS OWN target instance (empty = this
+           instance); configs are loaded once per call. */
+        var saved = this._target
+        var configs = {}
         while (gr.next()) {
             summary.scanned++
             var status = ''
             try {
-                status = this._reconcileRow(gr)
+                var instanceId = this._sysId(gr.getValue('u_target_instance'))
+                var usable = true
+                if (!instanceId) this._target = null
+                else {
+                    if (configs[instanceId] === undefined) configs[instanceId] = this._loadInstance(instanceId)
+                    var cfg = configs[instanceId]
+                    if (cfg && !cfg.error) this._target = cfg
+                    else {
+                        usable = false
+                        status = gr.getValue('u_status') || 'queued'
+                        var rowStale =
+                            status === 'queued' && !this._sysId(gr.getValue('u_progress_id'))
+                                ? this._queuedIsStale(gr)
+                                : this._isStale(gr)
+                        if (rowStale)
+                            status = this._finish(
+                                gr,
+                                'failed',
+                                this._int(gr.getValue('u_percent_complete')),
+                                'Target instance no longer available' + (cfg && cfg.error ? ': ' + cfg.error : '.')
+                            )
+                    }
+                }
+                if (usable) status = this._reconcileRow(gr)
             } catch (e) {
                 gs.error(this.LOG + 'reconcile row ' + gr.getUniqueValue() + ': ' + e)
             }
+            this._target = saved
             if (status === 'complete') summary.complete++
             else if (status === 'failed') summary.failed++
             else if (status === 'cancelled') summary.cancelled++
@@ -2285,7 +3504,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
     /** sys_progress_worker first, sys_execution_tracker as fallback. */
     _readTracker: function (progressId) {
         try {
-            var worker = new GlideRecord(this.WORKER_TABLE)
+            var worker = this._gr(this.WORKER_TABLE)
             if (worker.get(progressId)) {
                 var state = String(worker.getValue('state') || '').toLowerCase()
                 var code = String(worker.getValue('state_code') || '').toLowerCase()
@@ -2308,7 +3527,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             gs.warn(this.LOG + 'sys_progress_worker unreadable: ' + e)
         }
         try {
-            var tracker = new GlideRecord(this.TRACKER_TABLE)
+            var tracker = this._gr(this.TRACKER_TABLE)
             if (tracker.get(progressId)) {
                 /* state: 0 Pending, 1 Running, 2 Successful, 3 Failed, 4 Cancelled */
                 var raw = String(tracker.getValue('state') || '')
@@ -2373,7 +3592,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
     _storeByScope: function (scope) {
         if (!this._isScope(scope)) return null
         try {
-            var gr = new GlideRecord(this.STORE_TABLE)
+            var gr = this._gr(this.STORE_TABLE)
             if (gr.get('scope', scope)) return gr
         } catch (e) {
             gs.warn(this.LOG + 'sys_store_app unreadable for ' + scope + ': ' + e)
@@ -2391,6 +3610,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         try {
             var gr = new GlideRecord(this.LOG_TABLE)
             gr.addEncodedQuery('u_statusIN' + this.OPEN_STATUSES)
+            gr.addEncodedQuery(this._targetQuery())
             gr.setLimit(this.ROW_CAP * 4)
             gr.query()
             while (gr.next()) {
@@ -2407,6 +3627,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         try {
             var gr = new GlideRecord(this.LOG_TABLE)
             gr.addEncodedQuery(encodedQuery)
+            gr.addEncodedQuery(this._targetQuery())
             gr.orderByDesc('sys_created_on')
             gr.setLimit(1)
             gr.query()

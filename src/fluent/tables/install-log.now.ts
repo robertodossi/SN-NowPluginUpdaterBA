@@ -57,6 +57,13 @@ export const x_snc_now_plugin_u_install_log = Table({
         u_completed_at: DateTimeColumn({ label: 'Completed At' }),
         u_error_message: StringColumn({ label: 'Error Message', maxLength: 1000 }),
         u_dependency_snapshot: StringColumn({ label: 'Dependency Snapshot', maxLength: 4000 }),
+        /* Empty = the local instance. 'none' keeps the id when the instance is deleted,
+           so history rows of a deleted remote target never look like local rows. */
+        u_target_instance: ReferenceColumn({
+            label: 'Target Instance',
+            referenceTable: 'x_snc_now_plugin_u_instance',
+            cascadeRule: 'none',
+        }),
     },
 })
 
@@ -69,7 +76,10 @@ Form({
             content: [
                 {
                     layout: 'one-column',
-                    elements: [{ field: 'u_app_name', type: 'table_field' }],
+                    elements: [
+                        { field: 'u_app_name', type: 'table_field' },
+                        { field: 'u_target_instance', type: 'table_field' },
+                    ],
                 },
                 {
                     layout: 'two-column',
@@ -107,6 +117,7 @@ List({
     view: default_view,
     columns: [
         'u_app_name',
+        'u_target_instance',
         'u_status',
         'u_percent_complete',
         'u_previous_version',
