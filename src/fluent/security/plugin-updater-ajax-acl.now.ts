@@ -19,4 +19,5 @@ export const pluginUpdaterAjaxAcl = Acl({
     adminOverrides: true,
     roles: ['admin'],
     description: 'Allow admin to call PluginUpdaterAjax via GlideAjax from the Now Plugin Updater console.',
+    localOrExisting: 'Existing',
 })

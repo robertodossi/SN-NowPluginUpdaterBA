@@ -597,10 +597,20 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
         var mismatch = this._rowTargetMismatch(gr)
         if (mismatch) return JSON.stringify({ ok: false, error: mismatch })
 
+        return JSON.stringify(this._startRowInstall(gr, rowId, loadDemoData))
+    },
+
+    /**
+     * Core of startInstall, shared with the server-side queue dispatcher
+     * (_dispatchNext). The caller has already checked that the row is queued
+     * and belongs to the current target (this._target). Returns a plain object:
+     * { ok, progressId, demoData } | { ok:false, busy:true, running, error } | { ok:false, error }.
+     */
+    _startRowInstall: function (gr, rowId, loadDemoData) {
         var appId = this._sysId(gr.getValue('u_store_app_id'))
         var version = String(gr.getValue('u_target_version') || '').trim()
         if (!appId || !version)
-            return JSON.stringify({ ok: false, error: 'The install-log row has no application id or target version.' })
+            return { ok: false, error: 'The install-log row has no application id or target version.' }
 
         /* Safety net: AppUpgrader takes the app-install mutex and fails at once
            ("Another update operation is being performed") when any other
@@ -608,12 +618,12 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
            busy — leave the row queued and let the client wait and retry. */
         var activity = this._installActivity(rowId)
         if (activity.running > 0)
-            return JSON.stringify({
+            return {
                 ok: false,
                 busy: true,
                 running: activity.running,
                 error: 'Another application install is running on the instance (' + activity.summary + '). The row stays queued.',
-            })
+            }
 
         /* Defensive re-check: only request demo data when the target version
            (or the installed record) actually ships it. Otherwise install
@@ -641,7 +651,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             var remote = this._remoteInstall(appId, version, useDemoData, gr.getValue('u_app_name') || appId)
             if (remote.error) {
                 gs.error(this.LOG + 'startInstall ' + rowId + ' (remote ' + this._target.name + '): ' + remote.error)
-                return JSON.stringify({ ok: false, error: 'The install could not be started: ' + remote.error })
+                return { ok: false, error: 'The install could not be started: ' + remote.error }
             }
             trackerId = remote.trackerId
         } else try {
@@ -662,10 +672,10 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             trackerId = this._sysId(result && result.trackerId)
         } catch (e) {
             gs.error(this.LOG + 'startInstall ' + rowId + ': ' + e)
-            return JSON.stringify({ ok: false, error: 'The install could not be started: ' + e })
+            return { ok: false, error: 'The install could not be started: ' + e }
         }
         if (!trackerId)
-            return JSON.stringify({ ok: false, error: 'The platform did not return an install tracker id.' })
+            return { ok: false, error: 'The platform did not return an install tracker id.' }
 
         gr.setValue('u_progress_id', trackerId)
         gr.setValue('u_status', 'installing')
@@ -675,7 +685,7 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             'Install started via Application Manager API (' + demoNote + ').'
         )
         gr.update()
-        return JSON.stringify({ ok: true, progressId: trackerId, demoData: useDemoData })
+        return { ok: true, progressId: trackerId, demoData: useDemoData }
     },
 
     /**
@@ -1068,7 +1078,130 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             out.error = String(e)
             gs.error(this.LOG + 'monitorBatches: ' + e)
         }
+        /* Server-side queue: start the next queued row when the instance is idle,
+           so a batch keeps going after the page is closed or refreshed. */
+        try {
+            out.dispatch = this._dispatchNext('', false)
+        } catch (de) {
+            gs.error(this.LOG + 'monitorBatches dispatch: ' + de)
+        }
         return JSON.stringify(out)
+    },
+
+    /**
+     * Resume a stalled batch now (Monitor "Resume queue" button): reconcile it,
+     * then start its next queued row if the instance is idle, without waiting
+     * for the scheduled job or the browser lease. The job keeps going afterwards.
+     */
+    resumeBatch: function () {
+        var denied = this._guard('resumeBatch')
+        if (denied) return denied
+        var sessionId = this._sysId(this._param('sessionId'))
+        if (!sessionId) return JSON.stringify({ ok: false, error: 'A valid sessionId is required.' })
+        try {
+            this._reconcile(sessionId)
+        } catch (e) {
+            gs.error(this.LOG + 'resumeBatch reconcile: ' + e)
+        }
+        var res = this._dispatchNext(sessionId, true)
+        return JSON.stringify({
+            ok: true,
+            dispatched: res.dispatched,
+            name: res.name,
+            reason: res.reason,
+            error: null,
+        })
+    },
+
+    /* ------------------------------------------------------------------ *
+     * Server-side queue dispatcher
+     * ------------------------------------------------------------------ */
+
+    /* The browser loop owns a session it touched in the last 3 minutes. */
+    DISPATCH_LEASE_MS: 180000,
+
+    /**
+     * Start at most ONE queued, never-launched row per target instance, oldest
+     * first, when that target is idle. Suite / align rows are skipped (they run
+     * on a single batch tracker launched by the browser). Unless force is set,
+     * a session updated within DISPATCH_LEASE_MS is left to the browser loop.
+     * Rows are installed without demo data (the choice is not persisted).
+     */
+    _dispatchNext: function (sessionId, force) {
+        var out = { dispatched: false, rowId: '', name: '', reason: '' }
+        var saved = this._target
+        var sessions = {}
+        var targets = {}
+        try {
+            var gr = new GlideRecord(this.LOG_TABLE)
+            gr.addQuery('u_status', 'queued')
+            gr.addNullQuery('u_progress_id')
+            if (sessionId) gr.addQuery('u_session_id', sessionId)
+            gr.orderBy('sys_created_on')
+            gr.setLimit(this.ROW_CAP * 4)
+            gr.query()
+            while (gr.next()) {
+                if (this._isSuiteRow(gr)) continue
+                var sid = gr.getValue('u_session_id') || ''
+                if (sessions[sid] === undefined) sessions[sid] = force || this._sessionLeaseExpired(sid)
+                if (!sessions[sid]) {
+                    if (!out.reason) out.reason = 'The browser is still driving this batch.'
+                    continue
+                }
+
+                var instanceId = this._sysId(gr.getValue('u_target_instance'))
+                var key = instanceId || 'local'
+                if (targets[key] !== undefined) continue /* one attempt per target per run */
+                targets[key] = true
+                if (instanceId) {
+                    var cfg = this._loadInstance(instanceId, false)
+                    if (!cfg || cfg.error) {
+                        out.reason = 'Target instance unavailable: ' + ((cfg && cfg.error) || 'not found or inactive') + '.'
+                        continue
+                    }
+                    this._target = cfg
+                } else this._target = null
+
+                var rowId = gr.getUniqueValue()
+                var name = gr.getValue('u_app_name') || rowId
+                var res = this._startRowInstall(gr, rowId, false)
+                this._target = saved
+                if (res.ok) {
+                    out.dispatched = true
+                    out.rowId = rowId
+                    out.name = name
+                    out.reason = ''
+                    gs.info(this.LOG + 'dispatcher started ' + name + ' (' + rowId + ')')
+                    continue
+                }
+                if (res.busy || this.MUTEX_PATTERN.test(String(res.error || ''))) {
+                    /* Instance busy: leave the row queued, retry on the next run. */
+                    out.reason = res.error || 'Another install is running.'
+                    continue
+                }
+                this._finish(gr, 'failed', 0, 'Server queue: ' + (res.error || 'the install could not be started.'))
+                out.reason = name + ': ' + (res.error || 'the install could not be started.')
+            }
+        } finally {
+            this._target = saved
+        }
+        return out
+    },
+
+    /** True when no row of the session changed for DISPATCH_LEASE_MS (browser loop gone). */
+    _sessionLeaseExpired: function (sessionId) {
+        if (!sessionId) return true
+        try {
+            var last = new GlideRecord(this.LOG_TABLE)
+            last.addQuery('u_session_id', sessionId)
+            last.orderByDesc('sys_updated_on')
+            last.setLimit(1)
+            last.query()
+            if (last.next()) return this._msSince(last.getValue('sys_updated_on')) > this.DISPATCH_LEASE_MS
+        } catch (e) {
+            gs.warn(this.LOG + '_sessionLeaseExpired: ' + e)
+        }
+        return true
     },
 
     /* ------------------------------------------------------------------ *
@@ -3407,7 +3540,13 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
             /* A never-launched queued row in a sequential (demo data) batch may
                legitimately wait a long time behind earlier rows, so it only
                times out after STALE_MS without ANY activity in its batch. */
-            var stale = status === 'queued' && !progressId ? this._queuedIsStale(gr) : this._isStale(gr)
+            /* Plain queued rows never expire: the server dispatcher (_dispatchNext)
+               launches them as soon as the instance is idle. Only queued suite rows
+               (launched as one batch by the browser) can time out. */
+            var stale =
+                status === 'queued' && !progressId
+                    ? this._isSuiteRow(gr) && this._queuedIsStale(gr)
+                    : this._isStale(gr)
             if (!stale) return status
             if (status === 'queued')
                 return this._finish(gr, 'failed', 0, 'Timed out waiting for an install worker to be attached.')

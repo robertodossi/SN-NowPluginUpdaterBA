@@ -22,4 +22,5 @@ export const pluginUpdaterPageAcl = Acl({
     adminOverrides: true,
     roles: ['admin'],
     description: 'Allow admin to open the Now Plugin Updater UI Page.',
+    localOrExisting: 'Existing',
 })

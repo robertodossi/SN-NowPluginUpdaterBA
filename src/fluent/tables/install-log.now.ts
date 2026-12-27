@@ -45,16 +45,17 @@ export const x_snc_now_plugin_u_install_log = Table({
                 cancelled: { label: 'Cancelled', sequence: 5 },
             },
         }),
-        u_percent_complete: IntegerColumn({ label: 'Percent Complete' }),
+        u_percent_complete: IntegerColumn({ label: 'Percent Complete', maxLength: 40 }),
         u_session_id: StringColumn({ label: 'Session ID', maxLength: 32 }),
         u_progress_id: StringColumn({ label: 'Progress ID', maxLength: 32 }),
         u_triggered_by: ReferenceColumn({
             label: 'Triggered By',
             referenceTable: 'sys_user',
             cascadeRule: 'none',
+            maxLength: 32,
         }),
-        u_started_at: DateTimeColumn({ label: 'Started At' }),
-        u_completed_at: DateTimeColumn({ label: 'Completed At' }),
+        u_started_at: DateTimeColumn({ label: 'Started At', maxLength: 40 }),
+        u_completed_at: DateTimeColumn({ label: 'Completed At', maxLength: 40 }),
         u_error_message: StringColumn({ label: 'Error Message', maxLength: 1000 }),
         u_dependency_snapshot: StringColumn({ label: 'Dependency Snapshot', maxLength: 4000 }),
         /* Empty = the local instance. 'none' keeps the id when the instance is deleted,
@@ -63,8 +64,31 @@ export const x_snc_now_plugin_u_install_log = Table({
             label: 'Target Instance',
             referenceTable: 'x_snc_now_plugin_u_instance',
             cascadeRule: 'none',
+            maxLength: 32,
         }),
     },
+    actions: {
+        read: false,
+        update: false,
+        delete: false,
+        create: false,
+    },
+    allowClientScripts: false,
+    allowConfiguration: false,
+    allowNewFields: false,
+    allowUiActions: false,
+    index: [
+        {
+            name: 'index',
+            unique: false,
+            element: 'u_target_instance',
+        },
+        {
+            name: 'index2',
+            unique: false,
+            element: 'u_triggered_by',
+        },
+    ],
 })
 
 Form({

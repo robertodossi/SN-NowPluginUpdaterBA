@@ -29,7 +29,7 @@ export const x_snc_now_plugin_u_instance = Table({
         u_url: StringColumn({ label: 'URL', maxLength: 255, mandatory: true }),
         u_username: StringColumn({ label: 'Username', maxLength: 100, mandatory: true }),
         u_password: Password2Column({ label: 'Password', maxLength: 255 }),
-        u_active: BooleanColumn({ label: 'Active', default: true }),
+        u_active: BooleanColumn({ label: 'Active', default: true, maxLength: 40 }),
         u_last_test_status: ChoiceColumn({
             label: 'Last Test Status',
             maxLength: 40,
@@ -40,8 +40,18 @@ export const x_snc_now_plugin_u_instance = Table({
             },
         }),
         u_last_test_message: StringColumn({ label: 'Last Test Message', maxLength: 1000 }),
-        u_last_tested_on: DateTimeColumn({ label: 'Last Tested On' }),
+        u_last_tested_on: DateTimeColumn({ label: 'Last Tested On', maxLength: 40 }),
     },
+    actions: {
+        read: false,
+        update: false,
+        delete: false,
+        create: false,
+    },
+    allowClientScripts: false,
+    allowConfiguration: false,
+    allowNewFields: false,
+    allowUiActions: false,
 })
 
 Form({

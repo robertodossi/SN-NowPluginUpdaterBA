@@ -5,6 +5,7 @@ import { Alert } from '@servicenow/react-components/Alert'
 import { Modal } from '@servicenow/react-components/Modal'
 import {
     cancelRemaining,
+    resumeBatch,
     getBatchStatus,
     getMyLatestBatch,
     listBatches,
@@ -29,6 +30,7 @@ export default function MonitorView({ initialSessionId }: { initialSessionId: st
     const [confirmCancel, setConfirmCancel] = useState(false)
     const [cancelling, setCancelling] = useState(false)
     const [cancelNote, setCancelNote] = useState('')
+    const [resuming, setResuming] = useState(false)
     const [announcement, setAnnouncement] = useState('')
 
     const batches = useAsync(listBatches)
@@ -126,6 +128,26 @@ export default function MonitorView({ initialSessionId }: { initialSessionId: st
         }
     }
 
+    const runResume = async () => {
+        if (resuming || !sessionId) return
+        setResuming(true)
+        try {
+            const result = await resumeBatch(sessionId)
+            setCancelNote(
+                result.error
+                    ? result.error
+                    : result.dispatched
+                      ? `Queue resumed: "${result.name}" is being installed. The next rows start automatically when the instance is idle.`
+                      : `Nothing started yet${result.reason ? `: ${result.reason}` : '.'} The server retries every minute.`,
+            )
+            await refreshStatus()
+        } catch (caught) {
+            setCancelNote(messageOf(caught))
+        } finally {
+            if (alive.current) setResuming(false)
+        }
+    }
+
     const batchList = batches.data?.batches ?? []
     const queued = Number(counts.queued ?? 0)
 
@@ -143,6 +165,12 @@ export default function MonitorView({ initialSessionId }: { initialSessionId: st
                             onClicked={() => void refreshStatus()}
                         />
                         <Button
+                            label="Resume queue"
+                            variant="secondary"
+                            disabled={resuming || !sessionId || queued === 0}
+                            onClicked={() => void runResume()}
+                        />
+                        <Button
                             label="Cancel queued"
                             variant="secondary-negative"
                             disabled={cancelling || !sessionId || queued === 0}
@@ -155,7 +183,7 @@ export default function MonitorView({ initialSessionId }: { initialSessionId: st
             <Alert
                 status="info"
                 header="Installs continue server-side"
-                content="Once an install is enqueued it runs on the instance. You can close this page: a scheduled job reconciles every row, and an application is only marked complete when it actually reaches its target version."
+                content="You can close or refresh this page: a scheduled job runs every minute, starts the next queued application as soon as the instance is idle and reconciles every row. Queued rows are taken over by the server about 3 minutes after the page stops driving the batch (use Resume queue to start immediately). An application is only marked complete when it actually reaches its target version."
             />
 
             <p className="npu-sr-only" aria-live="polite" aria-atomic="true">

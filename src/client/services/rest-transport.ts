@@ -19,7 +19,7 @@ export interface RestOutcome {
 export class RemoteAuthError extends Error {
     constructor() {
         super(
-            'The remote instance rejected the stored credentials (HTTP 401). Check the user name and password in Manage instances, then try again.',
+            'The remote instance rejected the stored credentials (HTTP 401). Check the user name and password in Manage instances, then try again.'
         )
         this.name = 'RemoteAuthError'
     }
@@ -57,7 +57,7 @@ export async function viaProxy(op: RemoteRestOp, args: Record<string, unknown> =
     const status = Number(result?.status ?? 0)
     if (!status) {
         throw new RemoteUnreachableError(
-            `Could not reach the remote instance: ${result?.error || 'no response from the remote instance.'}`,
+            `Could not reach the remote instance: ${result?.error || 'no response from the remote instance.'}`
         )
     }
     if (status === 401) throw new RemoteAuthError()
@@ -81,7 +81,5 @@ export function unwrapResult<T>(payload: unknown): T {
 /** Error detail as the platform REST APIs report it. */
 export function errorDetail(outcome: RestOutcome): string {
     const detail = outcome.payload as { error?: { message?: string; detail?: string } } | null
-    return (
-        detail?.error?.message || detail?.error?.detail || outcome.text.slice(0, 300) || `HTTP ${outcome.status}`
-    )
+    return detail?.error?.message || detail?.error?.detail || outcome.text.slice(0, 300) || `HTTP ${outcome.status}`
 }

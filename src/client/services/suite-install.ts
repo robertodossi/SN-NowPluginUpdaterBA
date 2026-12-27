@@ -147,7 +147,7 @@ export async function resolveSuiteDependencies(plan: SuitePlan, alignAppId = '')
             dependencies: entries,
             suiteInfo: { selectedSuiteId: plan.suite.sysId, selectedAppId },
         },
-        'Dependency check',
+        'Dependency check'
     )
     const raw = result?.dependencies
     const list: Record<string, unknown>[] = Array.isArray(raw)
@@ -171,7 +171,7 @@ export async function resolveSuiteDependencies(plan: SuitePlan, alignAppId = '')
 
 const trackerOf = (result: Record<string, any> | null): string => {
     const direct = String(
-        result?.trackerId ?? result?.batchInfo?.execution_tracker_id ?? result?.execution_tracker_id ?? '',
+        result?.trackerId ?? result?.batchInfo?.execution_tracker_id ?? result?.execution_tracker_id ?? ''
     ).trim()
     if (SYS_ID.test(direct)) return direct
     const scanned = extractProgressId({ result })
@@ -196,11 +196,11 @@ export function launchSuiteInstall(
     dependencies: SuiteDependency[],
     mode: SuiteBatchMode = 'update',
     alignAppId = '',
-    loadDemoData = false,
+    loadDemoData = false
 ): Promise<SuiteLaunch> {
     // The batch rows and the native install must land on the same target.
     return withTargetLock('A suite install is starting.', () =>
-        launchSuiteInstallLocked(suiteId, dependencies, mode, alignAppId, loadDemoData),
+        launchSuiteInstallLocked(suiteId, dependencies, mode, alignAppId, loadDemoData)
     )
 }
 
@@ -209,7 +209,7 @@ async function launchSuiteInstallLocked(
     dependencies: SuiteDependency[],
     mode: SuiteBatchMode,
     alignAppId: string,
-    loadDemoData: boolean,
+    loadDemoData: boolean
 ): Promise<SuiteLaunch> {
     if (mode === 'align' && !SYS_ID.test(alignAppId)) {
         throw new Error('Choose the suite member application to install for Align suite.')
@@ -219,7 +219,7 @@ async function launchSuiteInstallLocked(
         dependencies.map(({ id, version }) => ({ id, version })),
         mode,
         mode === 'align' ? alignAppId : '',
-        loadDemoData,
+        loadDemoData
     )
     if (!batch.sessionId || !batch.payload || !batch.rows?.length) {
         throw new Error(batch.error || 'The suite batch could not be created.')
@@ -234,14 +234,12 @@ async function launchSuiteInstallLocked(
         const result = await appManagerPost<Record<string, any>>(
             '/product/install',
             batch.payload,
-            mode === 'align' ? 'Suite align' : 'Suite install',
+            mode === 'align' ? 'Suite align' : 'Suite install'
         )
         progressId = trackerOf(result)
         if (!progressId) {
             const reason = String(result?.error ?? result?.message ?? result?.status_message ?? '').trim()
-            throw new Error(
-                `The platform did not return a batch install tracker id${reason ? `: ${reason}` : '.'}`,
-            )
+            throw new Error(`The platform did not return a batch install tracker id${reason ? `: ${reason}` : '.'}`)
         }
     } catch (error) {
         await failAll(`The suite install could not be started: ${messageOf(error)}`)
@@ -251,7 +249,7 @@ async function launchSuiteInstallLocked(
     const attached = await attachSuiteTracker(batch.sessionId, progressId)
     if (!attached.ok) {
         throw new Error(
-            `The suite install started (tracker ${progressId}) but could not be recorded: ${attached.error || 'unknown error'}.`,
+            `The suite install started (tracker ${progressId}) but could not be recorded: ${attached.error || 'unknown error'}.`
         )
     }
     return { sessionId: batch.sessionId, progressId, batch }

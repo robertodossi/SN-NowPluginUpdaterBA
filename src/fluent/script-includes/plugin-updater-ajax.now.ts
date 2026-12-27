@@ -21,4 +21,5 @@ export const pluginUpdaterAjax = ScriptInclude({
     mobileCallable: false,
     sandboxCallable: false,
     accessibleFrom: 'package_private',
+    apiName: 'x_snc_now_plugin_u.PluginUpdaterAjax',
 })

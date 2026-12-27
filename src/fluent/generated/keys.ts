@@ -296,6 +296,14 @@ declare global {
                         }
                     },
                     {
+                        table: 'sys_index'
+                        id: '065f445543804b828cc877d8cad40f8e'
+                        key: {
+                            logical_table_name: 'x_snc_now_plugin_u_install_log'
+                            col_name_string: 'u_triggered_by'
+                        }
+                    },
+                    {
                         table: 'sys_documentation'
                         id: '076444265f7d446ebb1c8f545671b7ee'
                         key: {
@@ -1746,6 +1754,14 @@ declare global {
                         id: 'a408841c50154bdf95416dbe157c16b2'
                         key: {
                             name: 'x_snc_now_plugin_u_install_log'
+                        }
+                    },
+                    {
+                        table: 'sys_index'
+                        id: 'a41c4d91bd904f6680b4a92df48991a8'
+                        key: {
+                            logical_table_name: 'x_snc_now_plugin_u_install_log'
+                            col_name_string: 'u_target_instance'
                         }
                     },
                     {

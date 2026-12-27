@@ -44,7 +44,7 @@ export function messageOf(error: unknown): string {
 
 const timedOut = (method: string, timeoutMs: number) =>
     new AjaxError(
-        `"${method}" did not respond within ${Math.round(timeoutMs / 1000)} seconds. The instance may be busy — try again.`,
+        `"${method}" did not respond within ${Math.round(timeoutMs / 1000)} seconds. The instance may be busy — try again.`
     )
 
 async function viaFetch(method: string, params: AjaxParams, timeoutMs: number): Promise<string> {
@@ -83,7 +83,7 @@ async function viaFetch(method: string, params: AjaxParams, timeoutMs: number): 
         if (!response.ok) {
             throw new AjaxError(
                 `The instance returned HTTP ${response.status} for "${method}".`,
-                response.status >= 500,
+                response.status >= 500
             )
         }
         const document = new DOMParser().parseFromString(await response.text(), 'text/xml')
@@ -101,7 +101,7 @@ async function viaFetch(method: string, params: AjaxParams, timeoutMs: number): 
 export async function callJson<T>(
     method: string,
     params: AjaxParams = {},
-    timeoutMs: number = READ_TIMEOUT,
+    timeoutMs: number = READ_TIMEOUT
 ): Promise<T> {
     // Always use the direct xmlhttp.do transport: it sends sysparm_scope so the
     // package_private scoped script include resolves (GlideAjax on a direct UI
@@ -124,7 +124,8 @@ export async function callJson<T>(
     }
     const data = parsed as Record<string, unknown> | null
     if (data && data.targetError) {
-        const detail = typeof data.error === 'string' && data.error ? data.error : 'the instance record could not be used.'
+        const detail =
+            typeof data.error === 'string' && data.error ? data.error : 'the instance record could not be used.'
         throw new TargetError(`Target instance unavailable: ${detail}`)
     }
     if (data && typeof data.error === 'string' && data.error && Object.keys(data).length === 1) {

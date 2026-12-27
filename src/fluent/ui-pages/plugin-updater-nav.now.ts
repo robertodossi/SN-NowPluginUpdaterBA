@@ -17,6 +17,8 @@ export const pluginUpdaterMenu = Record({
         order: 100,
         active: true,
         roles: ['admin'],
+        device_type: 'browser',
+        sys_domain: 'global',
     },
 })
 
@@ -32,6 +34,11 @@ export const pluginUpdaterConsoleModule = Record({
         order: 100,
         active: true,
         roles: ['admin'],
+        mobile_view_name: 'Mobile',
+        override_menu_roles: false,
+        require_confirmation: true,
+        sys_domain: 'global',
+        uncancelable: false,
     },
 })
 
@@ -47,5 +54,10 @@ export const pluginUpdaterLogModule = Record({
         order: 200,
         active: true,
         roles: ['admin'],
+        mobile_view_name: 'Mobile',
+        override_menu_roles: false,
+        require_confirmation: true,
+        sys_domain: 'global',
+        uncancelable: false,
     },
 })

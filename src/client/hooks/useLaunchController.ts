@@ -52,7 +52,7 @@ export function useLaunchController(): LaunchController {
         () => () => {
             unmounted.current = true
         },
-        [],
+        []
     )
 
     useEffect(() => {
@@ -68,7 +68,7 @@ export function useLaunchController(): LaunchController {
 
     const patchRow = useCallback((rowId: string, status: LaunchRowStatus, message: string) => {
         setRows((previous) =>
-            previous.map((entry) => (entry.row.rowId === rowId ? { ...entry, status, message } : entry)),
+            previous.map((entry) => (entry.row.rowId === rowId ? { ...entry, status, message } : entry))
         )
     }, [])
 
@@ -103,7 +103,7 @@ export function useLaunchController(): LaunchController {
                                     ? 'Waiting for the instance to be idle\u2026'
                                     : 'Waiting for the previous install to finish\u2026'
                                 : 'Waiting for the installs ahead of it to be enqueued.',
-                        })),
+                        }))
                     )
                     setPreparing(false)
                     if (!batchRows.length) return
@@ -115,7 +115,7 @@ export function useLaunchController(): LaunchController {
                             onFatal: (message) => setFatal(message),
                             isAborted: () => unmounted.current,
                         },
-                        options,
+                        options
                     )
                 } catch (caught) {
                     setError(messageOf(caught))
@@ -128,7 +128,7 @@ export function useLaunchController(): LaunchController {
                 }
             })()
         },
-        [patchRow],
+        [patchRow]
     )
 
     const reset = useCallback(() => {

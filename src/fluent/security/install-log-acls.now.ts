@@ -17,6 +17,7 @@ export const installLogReadAcl = Acl({
     adminOverrides: true,
     roles: ['admin'],
     description: 'Allow admin to read Plugin Updater Install Log records.',
+    localOrExisting: 'Existing',
 })
 
 export const installLogCreateAcl = Acl({
@@ -29,6 +30,7 @@ export const installLogCreateAcl = Acl({
     adminOverrides: true,
     roles: ['admin'],
     description: 'Allow admin to create Plugin Updater Install Log records.',
+    localOrExisting: 'Existing',
 })
 
 export const installLogWriteAcl = Acl({
@@ -41,6 +43,7 @@ export const installLogWriteAcl = Acl({
     adminOverrides: true,
     roles: ['admin'],
     description: 'Allow admin to update Plugin Updater Install Log records.',
+    localOrExisting: 'Existing',
 })
 
 export const installLogDeleteAcl = Acl({
@@ -53,4 +56,5 @@ export const installLogDeleteAcl = Acl({
     adminOverrides: true,
     roles: ['admin'],
     description: 'Allow admin to delete Plugin Updater Install Log records.',
+    localOrExisting: 'Existing',
 })

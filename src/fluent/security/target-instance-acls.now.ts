@@ -17,6 +17,7 @@ export const targetInstanceReadAcl = Acl({
     adminOverrides: true,
     roles: ['admin'],
     description: 'Allow admin to read Plugin Updater Target Instance records.',
+    localOrExisting: 'Existing',
 })
 
 export const targetInstanceCreateAcl = Acl({
@@ -29,6 +30,7 @@ export const targetInstanceCreateAcl = Acl({
     adminOverrides: true,
     roles: ['admin'],
     description: 'Allow admin to create Plugin Updater Target Instance records.',
+    localOrExisting: 'Existing',
 })
 
 export const targetInstanceWriteAcl = Acl({
@@ -41,6 +43,7 @@ export const targetInstanceWriteAcl = Acl({
     adminOverrides: true,
     roles: ['admin'],
     description: 'Allow admin to update Plugin Updater Target Instance records.',
+    localOrExisting: 'Existing',
 })
 
 export const targetInstanceDeleteAcl = Acl({
@@ -53,4 +56,5 @@ export const targetInstanceDeleteAcl = Acl({
     adminOverrides: true,
     roles: ['admin'],
     description: 'Allow admin to delete Plugin Updater Target Instance records.',
+    localOrExisting: 'Existing',
 })

@@ -13,7 +13,9 @@ export const pluginUpdaterMonitorBatches = ScheduledScript({
     advanced: false,
     conditional: false,
     frequency: 'periodically',
-    executionInterval: { minutes: 1 },
+    executionInterval: Duration({
+        minutes: 1,
+    }),
     runAs: '6816f79cc0a8016401c5a33be04be441',
     script: `// Now Plugin Updater — server-side batch monitor (credential-free). Polls sys_progress_worker, verifies versions, finalizes install-log rows.
 try {
@@ -21,4 +23,6 @@ try {
 } catch (e) {
   gs.error('[PluginUpdater] monitor job error: ' + e);
 }`,
+    dayOfWeek: 'monday',
+    dayOfMonth: 1,
 })

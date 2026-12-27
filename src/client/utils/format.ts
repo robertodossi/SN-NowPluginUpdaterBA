@@ -25,13 +25,7 @@ export function formatUtcShort(raw?: string | null): string {
     return parsed.toLocaleDateString(undefined, { month: 'short', day: '2-digit' })
 }
 
-export type StatusColor =
-    | 'critical'
-    | 'warning'
-    | 'positive'
-    | 'info'
-    | 'low'
-    | 'gray'
+export type StatusColor = 'critical' | 'warning' | 'positive' | 'info' | 'low' | 'gray'
 
 const STATUS_META: Record<RowStatus, { label: string; color: StatusColor }> = {
     queued: { label: 'Queued', color: 'gray' },

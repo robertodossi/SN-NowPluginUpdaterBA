@@ -45,7 +45,9 @@ const TRANSIENT =
 
 export class SessionExpiredError extends Error {
     constructor() {
-        super('Your session expired, so the launch was stopped. Reload the page, sign in again and start a new batch — rows that were not launched are still queued.')
+        super(
+            'Your session expired, so the launch was stopped. Reload the page, sign in again and start a new batch — rows that were not launched are still queued.'
+        )
         this.name = 'SessionExpiredError'
     }
 }
@@ -99,8 +101,7 @@ interface StartedInstall {
 }
 
 /** Demo data is requested per row: only when the switch is on AND the app ships it. */
-export const wantsDemoData = (row: BatchRow, options: LaunchOptions) =>
-    Boolean(options.loadDemoData && row.hasDemoData)
+export const wantsDemoData = (row: BatchRow, options: LaunchOptions) => Boolean(options.loadDemoData && row.hasDemoData)
 
 /**
  * Sequential mode: when ANY row will use the demo-data (AppUpgrader) path the whole
@@ -178,7 +179,7 @@ async function postInstall(row: BatchRow): Promise<StartedInstall> {
     const progressId = extractProgressId(payload)
     if (!progressId) {
         throw new Error(
-            'The install was accepted but no progress id could be read from the response, so it cannot be tracked. Check the native Application Manager.',
+            'The install was accepted but no progress id could be read from the response, so it cannot be tracked. Check the native Application Manager.'
         )
     }
     return { progressId, attached: false }
@@ -210,7 +211,7 @@ async function serverInstall(row: BatchRow): Promise<StartedInstall> {
 async function postInstallWithRetry(
     row: BatchRow,
     hooks: LaunchHooks,
-    options: LaunchOptions,
+    options: LaunchOptions
 ): Promise<StartedInstall> {
     let lastTransient = ''
     for (let attempt = 0; attempt < INSTALL_ATTEMPTS; attempt += 1) {
@@ -226,7 +227,7 @@ async function postInstallWithRetry(
             hooks.onRowState(
                 row.rowId,
                 'installing',
-                `Install queue busy — retrying in ${Math.round(wait / 1000)}s (attempt ${attempt + 2} of ${INSTALL_ATTEMPTS}).`,
+                `Install queue busy — retrying in ${Math.round(wait / 1000)}s (attempt ${attempt + 2} of ${INSTALL_ATTEMPTS}).`
             )
             await sleep(wait)
         }
@@ -234,7 +235,7 @@ async function postInstallWithRetry(
     throw new Error(
         lastTransient
             ? `Gave up after ${INSTALL_ATTEMPTS} attempts. Last error: ${lastTransient}`
-            : `Gave up after ${INSTALL_ATTEMPTS} attempts.`,
+            : `Gave up after ${INSTALL_ATTEMPTS} attempts.`
     )
 }
 
@@ -253,12 +254,7 @@ function rethrowIfFatal(error: unknown) {
 }
 
 /** Waits until no app install (ours, another batch's, CICD, AppUpgrader…) is active on the instance. */
-async function waitForIdle(
-    row: BatchRow,
-    hooks: LaunchHooks,
-    deadline: number,
-    excludeOwnRow = true,
-): Promise<void> {
+async function waitForIdle(row: BatchRow, hooks: LaunchHooks, deadline: number, excludeOwnRow = true): Promise<void> {
     for (;;) {
         checkAborted(hooks)
         let detail = ''
@@ -272,7 +268,7 @@ async function waitForIdle(
         }
         if (Date.now() > deadline) {
             throw new WaitCapError(
-                `The instance stayed busy for more than ${minutes(ROW_WAIT_CAP_MS)} minutes${detail}.`,
+                `The instance stayed busy for more than ${minutes(ROW_WAIT_CAP_MS)} minutes${detail}.`
             )
         }
         hooks.onRowState(row.rowId, 'queued', `${WAIT_IDLE}${detail}`)
@@ -285,7 +281,7 @@ async function waitForTerminal(
     row: BatchRow,
     sessionId: string,
     hooks: LaunchHooks,
-    deadline: number,
+    deadline: number
 ): Promise<{ status: TerminalStatus; message: string }> {
     for (;;) {
         checkAborted(hooks)
@@ -302,7 +298,7 @@ async function waitForTerminal(
                 hooks.onRowState(
                     row.rowId,
                     'installing',
-                    `Installing${pct} — the next app starts when this one finishes.${current.message ? ` ${current.message}` : ''}`,
+                    `Installing${pct} — the next app starts when this one finishes.${current.message ? ` ${current.message}` : ''}`
                 )
             }
         } catch (error) {
@@ -310,7 +306,7 @@ async function waitForTerminal(
         }
         if (Date.now() > deadline) {
             throw new WaitCapError(
-                `"${row.name}" has not finished after ${minutes(ROW_WAIT_CAP_MS)} minutes; it keeps running server-side.`,
+                `"${row.name}" has not finished after ${minutes(ROW_WAIT_CAP_MS)} minutes; it keeps running server-side.`
             )
         }
     }
@@ -358,7 +354,7 @@ async function runSequentialRow(row: BatchRow, hooks: LaunchHooks, options: Laun
         hooks.onRowState(
             row.rowId,
             'installing',
-            `Install accepted — the next app starts when this one finishes.${doneNote}`,
+            `Install accepted — the next app starts when this one finishes.${doneNote}`
         )
 
         if (!sessionId) {
@@ -386,12 +382,16 @@ async function runSequentialRow(row: BatchRow, hooks: LaunchHooks, options: Laun
                 hooks.onRowState(
                     row.rowId,
                     'queued',
-                    `Install conflict ("Another update operation is being performed") — retrying once the instance is idle (retry ${requeues} of ${MUTEX_RETRIES}).`,
+                    `Install conflict ("Another update operation is being performed") — retrying once the instance is idle (retry ${requeues} of ${MUTEX_RETRIES}).`
                 )
                 continue
             }
         }
-        hooks.onRowState(row.rowId, final.status, final.message || (final.status === 'complete' ? 'Installed.' : final.status))
+        hooks.onRowState(
+            row.rowId,
+            final.status,
+            final.message || (final.status === 'complete' ? 'Installed.' : final.status)
+        )
         return
     }
 }
@@ -401,9 +401,7 @@ async function runSequentialRow(row: BatchRow, hooks: LaunchHooks, options: Laun
  * every next row waits for the previous row's terminal state and for the instance to be idle.
  */
 async function launchSequential(rows: BatchRow[], hooks: LaunchHooks, options: LaunchOptions): Promise<void> {
-    rows.forEach((row, index) =>
-        hooks.onRowState(row.rowId, 'queued', index === 0 ? WAIT_IDLE : WAIT_PREVIOUS),
-    )
+    rows.forEach((row, index) => hooks.onRowState(row.rowId, 'queued', index === 0 ? WAIT_IDLE : WAIT_PREVIOUS))
     for (let index = 0; index < rows.length; index += 1) {
         const row = rows[index]
         if (hooks.isAborted()) return
@@ -419,7 +417,7 @@ async function launchSequential(rows: BatchRow[], hooks: LaunchHooks, options: L
                 const remaining = rows.length - index - (/has not finished/.test(error.message) ? 1 : 0)
                 hooks.onFatal(
                     `${error.message} Launch paused to avoid an install conflict — ${remaining} row(s) were left queued. ` +
-                        'Start a new batch for them once the instance is idle, or cancel them from the monitor.',
+                        'Start a new batch for them once the instance is idle, or cancel them from the monitor.'
                 )
                 if (!/has not finished/.test(error.message)) {
                     hooks.onRowState(row.rowId, 'queued', 'Not launched: the instance stayed busy too long.')

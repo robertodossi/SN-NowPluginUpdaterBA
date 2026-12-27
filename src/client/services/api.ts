@@ -130,8 +130,7 @@ export const getUpdateImpact = (scopes: string[]) =>
 export const createBatch = (appIds: string[]) =>
     callJson<CreateBatchResult>('createBatch', { appIds: appIds.join(',') }, WRITE_TIMEOUT)
 
-export const getBatchStatus = (sessionId: string) =>
-    callJson<BatchStatus>('getBatchStatus', { sessionId })
+export const getBatchStatus = (sessionId: string) => callJson<BatchStatus>('getBatchStatus', { sessionId })
 
 export const listBatches = () => callJson<{ batches?: BatchSummary[] }>('listBatches')
 
@@ -273,8 +272,7 @@ export interface CreateSuiteBatchResult {
     error?: string | null
 }
 
-export const getSuiteData = () =>
-    callJson<{ suites?: SuiteOverview[]; error?: string | null }>('getSuiteData')
+export const getSuiteData = () => callJson<{ suites?: SuiteOverview[]; error?: string | null }>('getSuiteData')
 
 export const getSuitePlan = (suiteId: string) =>
     callJson<{ plan?: SuitePlan | null; error?: string | null }>('getSuitePlan', { suiteId })
@@ -286,7 +284,7 @@ export const createSuiteBatch = (
     /** Align mode only: appId of the chosen alignCandidate (sent as sysparm_align_app). */
     alignAppId = '',
     /** Opt-in: request demo data for every package whose target version ships it. */
-    loadDemoData = false,
+    loadDemoData = false
 ) =>
     callJson<CreateSuiteBatchResult>(
         'createSuiteBatch',
@@ -297,14 +295,14 @@ export const createSuiteBatch = (
             loadDemoData: loadDemoData ? 'true' : 'false',
             ...(mode === 'align' ? { align_app: alignAppId } : {}),
         },
-        WRITE_TIMEOUT,
+        WRITE_TIMEOUT
     )
 
 export const attachSuiteTracker = (sessionId: string, progressId: string) =>
     callJson<{ ok?: boolean; attached?: number; error?: string | null }>(
         'attachSuiteTracker',
         { sessionId, progressId },
-        READ_TIMEOUT,
+        READ_TIMEOUT
     )
 
 /* ---------- Remote target instances ---------- */
@@ -355,14 +353,14 @@ export const saveInstance = (input: SaveInstanceInput) =>
             password: input.password,
             ...(input.active === undefined ? {} : { active: input.active ? 'true' : 'false' }),
         },
-        WRITE_TIMEOUT,
+        WRITE_TIMEOUT
     )
 
 export const deleteInstance = (instanceId: string) =>
     callJson<{ ok?: boolean; error?: string | null }>(
         'deleteInstance',
         { ...LOCAL, instance_id: instanceId },
-        WRITE_TIMEOUT,
+        WRITE_TIMEOUT
     )
 
 /** Explicit admin request to show the stored password of a saved instance. */
@@ -370,7 +368,7 @@ export const revealInstancePassword = (instanceId: string) =>
     callJson<{ ok?: boolean; password?: string; error?: string | null }>(
         'revealInstancePassword',
         { ...LOCAL, instance_id: instanceId },
-        WRITE_TIMEOUT,
+        WRITE_TIMEOUT
     )
 
 export interface TestInstanceInput {
@@ -396,7 +394,7 @@ export const testInstance = (input: TestInstanceInput) =>
             ...(input.username !== undefined ? { username: input.username } : {}),
             ...(input.password !== undefined ? { password: input.password } : {}),
         },
-        WRITE_TIMEOUT,
+        WRITE_TIMEOUT
     )
 
 export type RemoteRestOp = 'sync_trigger' | 'sync_status' | 'cicd_install' | 'batch_dependencies' | 'product_install'
@@ -414,9 +412,17 @@ export interface RemoteRestResult {
 export const remoteRest = (op: RemoteRestOp, args: Record<string, unknown> = {}) =>
     callJson<RemoteRestResult>('remoteRest', { op, args: JSON.stringify(args) }, WRITE_TIMEOUT)
 
+/** Server-side queue: reconcile the batch and start its next queued row now if the instance is idle. */
+export const resumeBatch = (sessionId: string) =>
+    callJson<{ ok?: boolean; dispatched?: boolean; name?: string; reason?: string; error?: string | null }>(
+        'resumeBatch',
+        { sessionId },
+        WRITE_TIMEOUT
+    )
+
 export const cancelRemaining = (sessionId: string) =>
     callJson<{ cancelled?: number; stillQueued?: number; error?: string }>(
         'cancelRemaining',
         { sessionId },
-        WRITE_TIMEOUT,
+        WRITE_TIMEOUT
     )

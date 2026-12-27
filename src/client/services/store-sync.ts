@@ -86,7 +86,7 @@ async function callSync<T>(trackerId?: string): Promise<T> {
         : await fetchSync(
               trackerId
                   ? { request_type: 'get_apps_sync_status', tracker_id: trackerId }
-                  : { request_type: 'trigger_apps_sync' },
+                  : { request_type: 'trigger_apps_sync' }
           )
     if (outcome.status < 200 || outcome.status >= 300) {
         const reason =
@@ -129,7 +129,7 @@ async function runStoreSyncLocked(hooks: StoreSyncHooks): Promise<StoreSyncStatu
         hooks.onProgress(highest)
         if (Date.now() > deadline) {
             throw new Error(
-                'The Store sync is still running after 30 minutes. It continues server-side — refresh this page later.',
+                'The Store sync is still running after 30 minutes. It continues server-side — refresh this page later.'
             )
         }
     }
