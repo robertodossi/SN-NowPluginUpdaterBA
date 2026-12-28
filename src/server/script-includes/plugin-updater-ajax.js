@@ -1114,6 +1114,276 @@ PluginUpdaterAjax.prototype = Object.extendsObject(NPU_AJAX_BASE, {
     },
 
     /* ------------------------------------------------------------------ *
+     * Single Plugin Mass Push
+     *
+     * One Store application, found on THIS (local) instance, pushed at the
+     * same time to several targets (the local instance and / or saved remote
+     * instances). The browser calls getPushTargetState / createPushRow once
+     * per target with sysparm_instance set to that target, so every call runs
+     * against exactly one instance. All rows of one push share a session id;
+     * _reconcile already binds every row to its own target instance, so
+     * getBatchStatus(sessionId) follows the whole push from the local page.
+     * App identity (sys_id, name, scope) always comes from the LOCAL
+     * sys_store_app record, never from the client.
+     * ------------------------------------------------------------------ */
+
+    PUSH_SEARCH_CAP: 50,
+    PUSH_VERSION_RE: /^[0-9A-Za-z._\-]{1,40}$/,
+
+    /** Installed Store applications on THIS instance whose name or scope contains sysparm_term. */
+    searchPushApps: function () {
+        var denied = this._guard('searchPushApps')
+        if (denied) return denied
+        /* Search is always local, whatever target the header has selected. */
+        this._target = null
+
+        var out = { apps: [], error: null }
+        var term = String(this._param('term') || '').trim()
+        if (term.length < 2) {
+            out.error = 'Type at least 2 characters to search.'
+            return JSON.stringify(out)
+        }
+        if (term.length > 100) term = term.substring(0, 100)
+        try {
+            var gr = new GlideRecord(this.STORE_TABLE)
+            gr.addEncodedQuery(this.INSTALLED_QUERY)
+            var cond = gr.addQuery('name', 'CONTAINS', term)
+            cond.addOrCondition('scope', 'CONTAINS', term)
+            gr.orderBy('name')
+            gr.setLimit(this.PUSH_SEARCH_CAP)
+            gr.query()
+            while (gr.next()) {
+                var current = gr.getValue('version') || ''
+                var latest = gr.getValue('latest_version') || ''
+                out.apps.push({
+                    sysId: gr.getUniqueValue(),
+                    name: gr.getValue('name') || '',
+                    scope: gr.getValue('scope') || '',
+                    current: current,
+                    latest: latest || current,
+                    updateAvailable: this._bool(gr, 'update_available') && Boolean(latest) && latest !== current,
+                    category: this._category(gr.getValue('products')),
+                })
+            }
+        } catch (e) {
+            out.error = 'Store application search failed: ' + e
+            gs.error(this.LOG + 'searchPushApps: ' + e)
+        }
+        return JSON.stringify(out)
+    },
+
+    /**
+     * State of one application on the CURRENT target (sysparm_instance):
+     * installed version and what a push of sysparm_version would do there
+     * (install | update | current | newer). Read-only.
+     */
+    getPushTargetState: function () {
+        var denied = this._guard('getPushTargetState')
+        if (denied) return denied
+
+        var out = {
+            ok: false,
+            target: this._targetInfo(),
+            installed: false,
+            current: '',
+            latest: '',
+            action: '',
+            reason: '',
+            busy: false,
+            running: 0,
+            activity: '',
+            error: null,
+        }
+        var appId = this._sysId(this._param('appId'))
+        /* NOT 'scope': sysparm_scope is the AJAX scope selector (x_snc_now_plugin_u). */
+        var scope = String(this._param('appScope') || '').trim()
+        var version = String(this._param('version') || '').trim()
+        if (!appId || !this._isScope(scope) || !this.PUSH_VERSION_RE.test(version)) {
+            out.error = 'A valid appId, scope and version are required.'
+            return JSON.stringify(out)
+        }
+        var state = this._pushState(appId, scope, version)
+        if (state.error) {
+            out.error = state.error
+            return JSON.stringify(out)
+        }
+        out.installed = state.installed
+        out.current = state.current
+        out.latest = state.latest
+        out.action = state.action
+        out.reason = state.reason
+        out.busy = state.busy
+        try {
+            var activity = this._installActivity('')
+            out.running = activity.running || 0
+            out.activity = activity.summary || ''
+        } catch (ae) {
+            gs.warn(this.LOG + 'getPushTargetState activity: ' + ae)
+        }
+        out.ok = true
+        return JSON.stringify(out)
+    },
+
+    /**
+     * Create ONE queued install-log row for the application on the CURRENT
+     * target (sysparm_instance) inside push session sysparm_sessionId (new id
+     * when empty), then start it right away unless sysparm_start=false.
+     * Targets already on (or above) the version are skipped, not failed.
+     * -> { ok, rowId, sessionId, action, current, target, started, busy, progressId, skipped, error }
+     */
+    createPushRow: function () {
+        var denied = this._guard('createPushRow')
+        if (denied) return denied
+
+        var out = {
+            ok: false,
+            rowId: '',
+            sessionId: '',
+            action: '',
+            current: '',
+            target: '',
+            started: false,
+            busy: false,
+            progressId: '',
+            skipped: '',
+            error: null,
+        }
+        var appId = this._sysId(this._param('appId'))
+        var version = String(this._param('version') || '').trim()
+        var rawSession = this._param('sessionId')
+        var sessionId = this._sysId(rawSession)
+        var loadDemoData = this._param('loadDemoData') === 'true'
+        var start = this._param('start') !== 'false'
+        if (!appId || !this.PUSH_VERSION_RE.test(version)) {
+            out.error = 'A valid appId and version are required.'
+            return JSON.stringify(out)
+        }
+        if (rawSession && !sessionId) {
+            out.error = 'Invalid sessionId.'
+            return JSON.stringify(out)
+        }
+        if (!sessionId) sessionId = this._guid()
+
+        /* Identity from the LOCAL record (the app may not exist on the target yet). */
+        var name = ''
+        var scope = ''
+        var products = ''
+        try {
+            var local = new GlideRecord(this.STORE_TABLE)
+            if (!local.get(appId) || local.getValue('sys_class_name') === 'sys_plugins' || !this._bool(local, 'is_store_app')) {
+                out.error = 'The application is not an installed Store application on this (local) instance.'
+                return JSON.stringify(out)
+            }
+            name = local.getValue('name') || ''
+            scope = local.getValue('scope') || ''
+            products = local.getValue('products') || ''
+        } catch (le) {
+            out.error = 'The local Store application record is not readable: ' + le
+            return JSON.stringify(out)
+        }
+        if (!this._isScope(scope)) {
+            out.error = 'The application has no valid scope.'
+            return JSON.stringify(out)
+        }
+
+        var state = this._pushState(appId, scope, version)
+        if (state.error) {
+            out.error = state.error
+            return JSON.stringify(out)
+        }
+        out.action = state.action
+        out.current = state.current
+        out.target = version
+        if (state.action === 'current' || state.action === 'newer') {
+            out.ok = true
+            out.skipped = state.reason
+            return JSON.stringify(out)
+        }
+        if (state.busy) {
+            out.error = state.reason || 'Already being installed in an open batch row.'
+            return JSON.stringify(out)
+        }
+
+        var snapshot = {}
+        snapshot[scope] = state.current
+        var row = new GlideRecord(this.LOG_TABLE)
+        row.initialize()
+        row.setValue('u_app_name', name)
+        row.setValue('u_app_scope', scope)
+        row.setValue('u_store_app_id', appId)
+        row.setValue('u_product_category', this._category(products))
+        row.setValue('u_previous_version', state.current)
+        row.setValue('u_target_version', version)
+        row.setValue('u_status', 'queued')
+        row.setValue('u_percent_complete', 0)
+        row.setValue('u_session_id', sessionId)
+        row.setValue('u_triggered_by', gs.getUserID())
+        row.setValue('u_dependency_snapshot', this._truncate(JSON.stringify(snapshot), 4000))
+        row.setValue('u_target_instance', this._targetId())
+        row.setValue(
+            'u_error_message',
+            'Queued by Single Plugin Mass Push (' + (state.action === 'install' ? 'new install' : 'update') + ').'
+        )
+        var rowId = row.insert()
+        if (!rowId) {
+            out.error = 'Could not create the install-log row.'
+            return JSON.stringify(out)
+        }
+        out.rowId = rowId
+        out.sessionId = sessionId
+        out.ok = true
+        if (!start) return JSON.stringify(out)
+
+        var gr = new GlideRecord(this.LOG_TABLE)
+        if (!gr.get(rowId)) return JSON.stringify(out)
+        var res = this._startRowInstall(gr, rowId, loadDemoData)
+        if (res.ok) {
+            out.started = true
+            out.progressId = res.progressId
+        } else if (res.busy || this.MUTEX_PATTERN.test(String(res.error || ''))) {
+            /* Row stays queued: the browser retries startInstall, the server queue is the fallback. */
+            out.busy = true
+            out.error = res.error || 'Another application install is running on the instance.'
+        } else {
+            this._finish(gr, 'failed', 0, res.error || 'The install could not be started.')
+            out.ok = false
+            out.error = res.error || 'The install could not be started.'
+        }
+        return JSON.stringify(out)
+    },
+
+    /** What a push of `version` would do on the current target. -> { installed, current, latest, action, reason, busy } | { error } */
+    _pushState: function (appId, scope, version) {
+        var res = { installed: false, current: '', latest: '', action: 'install', reason: '', busy: false, error: null }
+        var found = false
+        var gr = this._gr(this.STORE_TABLE)
+        try {
+            found = gr.get('scope', scope)
+        } catch (e) {
+            return { error: 'Store application state unreadable on ' + (this._target ? this._target.name : 'this instance') + ': ' + e }
+        }
+        /* The remote dataset only lists installed (active) apps; locally check active. */
+        if (found && (this._target || this._bool(gr, 'active'))) {
+            res.installed = true
+            res.current = gr.getValue('version') || ''
+            res.latest = gr.getValue('latest_version') || ''
+            var cmp = this._cmpVersion(res.current, version)
+            if (cmp === 0) {
+                res.action = 'current'
+                res.reason = 'Already on ' + version + '.'
+            } else if (cmp > 0) {
+                res.action = 'newer'
+                res.reason = 'Installed version ' + res.current + ' is newer than ' + version + '.'
+            } else res.action = 'update'
+        }
+        if (this._busyAppIds()[appId]) {
+            res.busy = true
+            if (res.action === 'install' || res.action === 'update') res.reason = 'Already being installed in an open batch row.'
+        }
+        return res
+    },
+
+    /* ------------------------------------------------------------------ *
      * Server-side queue dispatcher
      * ------------------------------------------------------------------ */
 

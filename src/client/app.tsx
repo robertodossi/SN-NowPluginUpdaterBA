@@ -5,6 +5,7 @@ import HomeView from './components/home/HomeView'
 import WizardView from './components/wizard/WizardView'
 import MonitorView from './components/monitor/MonitorView'
 import GuideView from './components/guide/GuideView'
+import MassPushView from './components/push/MassPushView'
 import { LoadingPanel } from './components/Feedback'
 import TargetBar from './components/target/TargetBar'
 import ManageInstancesModal from './components/target/ManageInstancesModal'
@@ -13,11 +14,12 @@ import { isInstanceActive, listInstances, type RemoteInstance } from './services
 import { messageOf } from './services/ajax'
 import { getTarget, setTarget, setTargetLock, useTarget } from './services/target'
 
-export type ViewKey = 'home' | 'wizard' | 'monitor' | 'guide'
+export type ViewKey = 'home' | 'wizard' | 'push' | 'monitor' | 'guide'
 
 const TABS: { key: ViewKey; label: string }[] = [
     { key: 'home', label: 'Home' },
     { key: 'wizard', label: 'Update wizard' },
+    { key: 'push', label: 'Single Plugin Mass Push' },
     { key: 'monitor', label: 'Monitor' },
     { key: 'guide', label: 'Guide' },
 ]
@@ -200,6 +202,7 @@ export default function App() {
                             <HomeView onStartWizard={() => go('wizard')} onOpenMonitor={openMonitor} />
                         ) : null}
                         {view === 'wizard' ? <WizardView launch={launch} onOpenMonitor={openMonitor} /> : null}
+                        {view === 'push' ? <MassPushView instances={instances} /> : null}
                         {view === 'monitor' ? (
                             <MonitorView initialSessionId={monitorSession || launch.sessionId} />
                         ) : null}
