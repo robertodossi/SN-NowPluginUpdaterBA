@@ -630,6 +630,71 @@ body {
     outline-offset: 2px;
 }
 
+/* Vertical rule that pushes the separated tab to the right edge of the tab bar. */
+.npu-tabs {
+    align-items: center;
+}
+
+.npu-tabs__divider {
+    flex: 0 0 auto;
+    align-self: stretch;
+    width: 1px;
+    margin: var(--npu-space-xs) var(--npu-space-sm) var(--npu-space-xs) auto;
+    background-color: var(--npu-color-border);
+}
+
+/* Separated tab (Single Plugin Mass Push): bevelled 3D border, raised. */
+.npu-tab--separated {
+    border: 2px solid;
+    border-color: rgba(255, 255, 255, 0.55) rgba(0, 0, 0, 0.28) rgba(0, 0, 0, 0.28) rgba(255, 255, 255, 0.55);
+    background: linear-gradient(
+            180deg,
+            rgba(255, 255, 255, 0.22),
+            rgba(0, 0, 0, 0.06)
+        ),
+        rgb(var(--npu-rgb-surface));
+    box-shadow: var(--npu-shadow-raised), var(--npu-highlight);
+    color: var(--npu-color-text);
+    font-weight: 600;
+    transition:
+        background-color 150ms var(--npu-ease),
+        box-shadow 150ms var(--npu-ease),
+        transform 150ms var(--npu-ease);
+}
+
+.npu-tab--separated:hover {
+    background: linear-gradient(
+            180deg,
+            rgba(255, 255, 255, 0.3),
+            rgba(0, 0, 0, 0.04)
+        ),
+        rgb(var(--npu-rgb-surface));
+    box-shadow: var(--npu-shadow-lifted), var(--npu-highlight);
+    transform: translateY(-1px);
+}
+
+/* Pressed / selected: the bevel inverts so the button looks pushed in. */
+.npu-tab--separated:active,
+.npu-tab--separated[aria-selected='true'] {
+    border-color: rgba(0, 0, 0, 0.28) rgba(255, 255, 255, 0.55) rgba(255, 255, 255, 0.55) rgba(0, 0, 0, 0.28);
+    background: linear-gradient(
+            180deg,
+            rgba(var(--npu-rgb-accent), 0.16),
+            rgba(var(--npu-rgb-accent), 0.06)
+        ),
+        rgb(var(--npu-rgb-surface));
+    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.18);
+    transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .npu-tab--separated,
+    .npu-tab--separated:hover {
+        transition: none;
+        transform: none;
+    }
+}
+
 /* ---------- Sticky glassy action toolbar ---------- */
 .npu-toolbar {
     position: sticky;

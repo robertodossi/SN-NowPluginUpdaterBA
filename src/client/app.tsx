@@ -16,12 +16,13 @@ import { getTarget, setTarget, setTargetLock, useTarget } from './services/targe
 
 export type ViewKey = 'home' | 'wizard' | 'push' | 'monitor' | 'guide'
 
-const TABS: { key: ViewKey; label: string }[] = [
+const TABS: { key: ViewKey; label: string; separated?: boolean }[] = [
     { key: 'home', label: 'Home' },
     { key: 'wizard', label: 'Update wizard' },
-    { key: 'push', label: 'Single Plugin Mass Push' },
     { key: 'monitor', label: 'Monitor' },
     { key: 'guide', label: 'Guide' },
+    /* Right-aligned, split off by a vertical rule, 3D bordered (see .npu-tab--separated). */
+    { key: 'push', label: 'Single Plugin Mass Push', separated: true },
 ]
 
 const readInitialView = (): ViewKey => {
@@ -157,15 +158,16 @@ export default function App() {
             <nav>
                 <div className="npu-tabs" role="tablist" aria-label="Console sections">
                     {TABS.map((tab, index) => (
+                        <React.Fragment key={tab.key}>
+                        {tab.separated ? <span className="npu-tabs__divider" aria-hidden="true" /> : null}
                         <button
-                            key={tab.key}
                             ref={(element) => {
                                 tabRefs.current[index] = element
                             }}
                             type="button"
                             role="tab"
                             id={`npu-tab-${tab.key}`}
-                            className="npu-tab"
+                            className={tab.separated ? 'npu-tab npu-tab--separated' : 'npu-tab'}
                             aria-selected={view === tab.key}
                             aria-controls="npu-panel"
                             tabIndex={view === tab.key ? 0 : -1}
@@ -174,6 +176,7 @@ export default function App() {
                         >
                             {tab.label}
                         </button>
+                        </React.Fragment>
                     ))}
                 </div>
             </nav>
