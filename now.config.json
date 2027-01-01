@@ -1,0 +1,10 @@
+{
+    "scope": "x_snc_now_plugin_u",
+    "scopeId": "cbdf831183c15b107de598747daad3ba",
+    "name": "Now Plugin Updater",
+    "tsconfigPath": "./src/server/tsconfig.json",
+    "accessControls": {
+        "runtimeAccessTracking": "none"
+    },
+    "description": "Copied from italyagenticrolling7br"
+}
